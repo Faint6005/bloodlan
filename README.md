@@ -1,3 +1,7 @@
+
+
+https://github.com/user-attachments/assets/017240e6-c3c1-4e10-9073-700938e037ba
+
 # bloodlan
 
 Plain-LAN Wi-Fi peer-to-peer messenger and voice caller written in [Blood](https://github.com/anomalyco/blood).
