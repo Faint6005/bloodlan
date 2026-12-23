@@ -23,7 +23,6 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
-import java.net.URLEncoder
 import java.util.concurrent.atomic.AtomicBoolean
 
 class LanmsgService : Service() {
@@ -213,53 +212,75 @@ class LanmsgService : Service() {
     private fun isRecordedVoiceNote(kind: String, fileName: String): Boolean =
         kind == "audio" && fileName.startsWith("voice-") && fileName.endsWith(".wav")
 
-    private fun autoSaveToDownloads(senderName: String, fileName: String, storedName: String, mime: String) {
-        if (storedName.isEmpty()) return
+    private fun writeToMediaStoreDownloads(src: File, relPath: String, displayName: String, mime: String): Boolean {
+        if (Build.VERSION.SDK_INT < 29) return false
+        var uri: android.net.Uri? = null
+        return try {
+            val cv = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, displayName)
+                put(MediaStore.Downloads.MIME_TYPE, mime)
+                put(MediaStore.Downloads.RELATIVE_PATH, relPath)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv) ?: return false
+            val out = contentResolver.openOutputStream(uri) ?: throw IllegalStateException("openOutputStream null")
+            out.use { outs ->
+                src.inputStream().use { ins -> ins.copyTo(outs, bufferSize = 65536) }
+            }
+            val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+            contentResolver.update(uri, done, null, null)
+            true
+        } catch (_: Exception) {
+            uri?.let { runCatching { contentResolver.delete(it, null, null) } }
+            false
+        }
+    }
+
+    private fun autoSaveToDownloads(senderName: String, fileName: String, storedName: String, mime: String): Boolean {
+        if (storedName.isEmpty() || storedName.contains("/") || storedName.contains("..")) return false
+        val src = File(File(filesDir, "lanmsg/files"), storedName)
+        if (!src.exists()) return false
         val safeSender = sanitizeSegment(senderName, "unknown-device")
         val safeFile = sanitizeSegment(fileName, "file")
-        val urlStr = "http://127.0.0.1:$HTTP_PORT/api/files/${URLEncoder.encode(storedName, "UTF-8").replace("+", "%20")}"
         val resolvedMime = LanmsgFileProvider.resolveMime(safeFile, mime)
-        try {
-            val conn = URL(urlStr).openConnection() as HttpURLConnection
-            conn.connectTimeout = 2000
-            conn.readTimeout = 30000
-            try {
-                conn.inputStream.use { ins ->
-                    if (Build.VERSION.SDK_INT >= 29) {
-                        val relPath = "${Environment.DIRECTORY_DOWNLOADS}/lanmsg/$safeSender"
-                        val cv = ContentValues().apply {
-                            put(MediaStore.Downloads.DISPLAY_NAME, safeFile)
-                            put(MediaStore.Downloads.MIME_TYPE, resolvedMime)
-                            put(MediaStore.Downloads.RELATIVE_PATH, relPath)
-                            put(MediaStore.Downloads.IS_PENDING, 1)
-                        }
-                        val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv) ?: return
-                        contentResolver.openOutputStream(uri)?.use { outs ->
-                            ins.copyTo(outs, bufferSize = 65536)
-                        }
-                        cv.clear()
-                        cv.put(MediaStore.Downloads.IS_PENDING, 0)
-                        contentResolver.update(uri, cv, null, null)
-                    } else {
-                        @Suppress("DEPRECATION")
-                        val base = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                        val dir = File(base, "lanmsg/$safeSender").apply { mkdirs() }
-                        var dest = File(dir, safeFile)
-                        var idx = 1
-                        while (dest.exists() && idx < 999) {
-                            dest = File(dir, "${idx}_$safeFile")
-                            idx++
-                        }
-                        FileOutputStream(dest).use { outs ->
-                            ins.copyTo(outs, bufferSize = 65536)
-                        }
-                    }
-                }
-            } finally {
-                conn.disconnect()
+        val relPath = "${Environment.DIRECTORY_DOWNLOADS}/lanmsg/$safeSender"
+
+        if (Build.VERSION.SDK_INT >= 29) {
+            if (writeToMediaStoreDownloads(src, relPath, safeFile, resolvedMime)) return true
+            if (resolvedMime != "application/octet-stream" &&
+                writeToMediaStoreDownloads(src, relPath, safeFile, "application/octet-stream")
+            ) {
+                return true
             }
-        } catch (_: Exception) {
         }
+        return try {
+            @Suppress("DEPRECATION")
+            val base = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            val dir = File(base, "lanmsg/$safeSender").apply { mkdirs() }
+            var dest = File(dir, safeFile)
+            var idx = 1
+            while (dest.exists() && idx < 999) {
+                dest = File(dir, "${idx}_$safeFile")
+                idx++
+            }
+            src.inputStream().use { ins ->
+                FileOutputStream(dest).use { outs -> ins.copyTo(outs, bufferSize = 65536) }
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun postMsgNotification(mgr: NotificationManager, from: String, text: String) {
+        val popup = Notification.Builder(this, CH_MSG)
+            .setContentTitle(from)
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setContentIntent(openAppIntent())
+            .setAutoCancel(true)
+            .build()
+        mgr.notify(msgNotifId++, popup)
     }
 
     private fun pollMessages() {
@@ -285,34 +306,29 @@ class LanmsgService : Service() {
                 val storedName = m.optString("stored_name", "")
                 val mime = m.optString("mime", "")
                 val isVoiceNote = isRecordedVoiceNote(kind, fileName)
-                if (kind != "text" && !isVoiceNote) {
-                    Thread {
-                        autoSaveToDownloads(from, fileName, storedName, mime)
-                    }.apply {
-                        isDaemon = true
-                        start()
-                    }
-                }
                 val fromId = m.optString("from_id", "")
                 val toId = m.optString("to", "all")
                 val viewing = activeChatPeer
                 val suppressPopup = viewing != null && (if (toId == "all") viewing == "all" else viewing == fromId)
-                if (!suppressPopup) {
-                    val text = when (kind) {
-                        "image" -> "Saved image to Downloads/lanmsg/$from"
-                        "video" -> "Saved video to Downloads/lanmsg/$from"
-                        "audio" -> if (isVoiceNote) "Sent a voice message" else "Saved audio to Downloads/lanmsg/$from"
-                        "file" -> "Saved $fileName to Downloads/lanmsg/$from"
-                        else -> m.optString("text", "")
+                if (kind != "text" && !isVoiceNote) {
+                    Thread {
+                        val saved = autoSaveToDownloads(from, fileName, storedName, mime)
+                        if (!suppressPopup) {
+                            val text = when (kind) {
+                                "image" -> if (saved) "Saved image to Downloads/lanmsg/$from" else "Sent an image (tap to open)"
+                                "video" -> if (saved) "Saved video to Downloads/lanmsg/$from" else "Sent a video (tap to open)"
+                                "audio" -> if (saved) "Saved $fileName to Downloads/lanmsg/$from" else "Sent audio: $fileName"
+                                else -> if (saved) "Saved $fileName to Downloads/lanmsg/$from" else "Sent $fileName (tap to open)"
+                            }
+                            postMsgNotification(mgr, from, text)
+                        }
+                    }.apply {
+                        isDaemon = true
+                        start()
                     }
-                    val popup = Notification.Builder(this, CH_MSG)
-                        .setContentTitle(from)
-                        .setContentText(text)
-                        .setSmallIcon(android.R.drawable.stat_notify_chat)
-                        .setContentIntent(openAppIntent())
-                        .setAutoCancel(true)
-                        .build()
-                    mgr.notify(msgNotifId++, popup)
+                } else if (!suppressPopup) {
+                    val text = if (isVoiceNote) "Sent a voice message" else m.optString("text", "")
+                    postMsgNotification(mgr, from, text)
                 }
             }
         }

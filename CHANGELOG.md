@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.4.1 (2026-12-23)
+
+- **Android reply bubble fix:** added explicit `WRAP_CONTENT` layout params inside message bubbles so reply text is no longer clipped to narrow quote card widths.
+- **Android auto-save reliability:** reads received files directly from local daemon storage instead of loopback HTTP, retries `MediaStore.Downloads` with `application/octet-stream` if MIME insert fails, falls back to direct `Downloads/lanmsg/<sender>/` writes, removes failed pending entries, and only shows `"Saved ..."` after a successful write.
+- **Linux clickable notifications:** `notify-send -A default=Open --wait` runs detached so clicking a notification opens `lanmsg-gui` when closed.
+
 ## v0.4.0 (2026-12-23)
 
 - **Default-app file opening:** added zero-dependency `LanmsgFileProvider` + `REQUEST_INSTALL_PACKAGES` + `canRequestPackageInstalls()` check + `Intent.createChooser` on Android so `.apk`, `.pdf`, and other files open properly. Switched Linux `/api/open-file` to detached `xdg-open` with color-coded file badges (`APK`, `PDF`, `ZIP`), **Open**, and **Show in folder** actions.

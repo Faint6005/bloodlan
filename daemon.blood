@@ -18,7 +18,7 @@ pub struct DaemonConfig {
     pub initial_peers: Vec<str>,
 }
 
-priv fn notify_desktop(from_name: str, text: str) needs { std.sys.Process } {
+priv fn notify_desktop(from_name: str, text: str) needs { std.sys.Env, std.sys.Process } {
     let preview = if text.len() > 140 {
         let end = text.floor_char_boundary(140)
         let v: view str = text[0..end]
@@ -26,15 +26,21 @@ priv fn notify_desktop(from_name: str, text: str) needs { std.sys.Process } {
     } else {
         text.clone()
     }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let gui_bin = if home.is_empty() { "lanmsg-gui" } else { std.path.join(home, ".local/bin/lanmsg-gui") }
+    let icon = if home.is_empty() { "" } else { std.path.join(home, ".local/share/icons/hicolor/scalable/apps/lanmsg.svg") }
+    // Spawn detached so daemon never blocks; clicking the notification (default action) opens lanmsg-gui.
+    let script = r#"choice=$(notify-send -a lanmsg -i "$3" -A default=Open --wait "lanmsg · $1" "$2" 2>/dev/null || true); if [ "$choice" = "default" ]; then if ! pgrep -x lanmsg-gui >/dev/null 2>&1; then DISPLAY="${DISPLAY:-:0}" nohup "$4" >/dev/null 2>&1 </dev/null & fi; fi"#
+    let launcher = "nohup sh -c '$script' lanmsg-notify \"$$1\" \"$$2\" \"$$3\" \"$$4\" >/dev/null 2>&1 </dev/null &"
     let cmd = std.sys.Command {
-        program: "notify-send",
-        args: ["-a", "lanmsg", "lanmsg · $from_name", move preview],
+        program: "sh",
+        args: ["-c", move launcher, "lanmsg-notify-wrap", from_name.clone(), move preview, move icon, move gui_bin],
         cwd: "",
         stdout: .Null,
         stderr: .Null,
-        timeout_ns: 3_000_000_000,
+        timeout_ns: 2_000_000_000,
     }
-    let _ = try std.sys.run_bytes(cmd, 1024)
+    let _ = try std.sys.run_bytes(cmd, 256)
 }
 
 priv fn read_socket_all(fd: std.os.Fd, max_bytes: u64) -> str needs { std.sys.Clock, std.sys.Net } {

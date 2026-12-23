@@ -1874,12 +1874,22 @@ class MainActivity : Activity() {
                     }
                 }
             }
-            val qCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            val qCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                )
+            }
             qCol.addView(TextView(this).apply {
                 text = m.optString("reply_to_name", "Message")
                 textSize = 11f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(Color.parseColor("#D6C4FB"))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                )
             })
             qCol.addView(TextView(this).apply {
                 text = m.optString("reply_to_text", "")
@@ -1887,6 +1897,10 @@ class MainActivity : Activity() {
                 maxLines = 1
                 maxWidth = maxBubbleW - dp(48)
                 setTextColor(Color.parseColor("#CBC4D8"))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                )
             })
             qCard.addView(qCol)
             bubble.addView(qCard)
@@ -2087,26 +2101,45 @@ class MainActivity : Activity() {
                     val inlineRow = LinearLayout(this).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.BOTTOM
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                        )
                     }
                     inlineRow.addView(TextView(this).apply {
                         text = textBody
                         textSize = 15.5f
                         maxWidth = maxBubbleW - dp(92)
                         setTextColor(Color.parseColor(if (outgoing) cOnPrimaryContainer else cOnSurface))
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                        )
                     })
                     inlineRow.addView(TextView(this).apply {
                         text = buildReceiptText(ts, outgoing, acked, seen)
                         textSize = 10.5f
                         setTextColor(Color.parseColor("#B7B0C7"))
                         setPadding(dp(8), 0, 0, dp(1))
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                        )
                     })
                     bubble.addView(inlineRow)
                 } else {
                     bubble.addView(TextView(this).apply {
                         text = textBody
                         textSize = 15.5f
+                        setSingleLine(false)
+                        maxLines = Int.MAX_VALUE
                         maxWidth = maxBubbleW - dp(24)
                         setTextColor(Color.parseColor(if (outgoing) cOnPrimaryContainer else cOnSurface))
+                        // Explicit WRAP_CONTENT prevents vertical LinearLayout from shrinking this to a narrow reply quote card.
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                        )
                     })
                 }
                 bubble.setOnClickListener { showMessageActions(m) }
@@ -2121,6 +2154,12 @@ class MainActivity : Activity() {
                 gravity = Gravity.END
                 setTextColor(Color.parseColor("#B7B0C7"))
                 setPadding(dp(if (kind == "image" || kind == "video") 6 else 0), dp(2), dp(if (kind == "image" || kind == "video") 6 else 0), 0)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    gravity = Gravity.END
+                }
             })
         }
 
