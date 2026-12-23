@@ -51,6 +51,11 @@ pub fn encode_call_json(cs: CallState, local_audio_port: u16) -> str {
     "{\"phase\":\"$ph\",\"call_id\":\"$cid\",\"peer_id\":\"$pid\",\"peer_name\":\"$pn\",\"peer_ip\":\"$pip\",\"peer_audio_port\":${cs.peer_audio_port},\"local_audio_port\":$local_audio_port,\"tx_packets\":${cs.tx_packets},\"rx_packets\":${cs.rx_packets}}"
 }
 
+pub struct PeerAlias {
+    pub id: str,
+    pub alias: str,
+}
+
 pub struct AppState {
     pub identity: NodeIdentity,
     pub data_dir: str,
@@ -59,21 +64,54 @@ pub struct AppState {
     pub mcast_port: u16,
     pub audio_port: u16,
     pub peers: Vec<PeerInfo>,
+    pub aliases: Vec<PeerAlias>,
     pub messages: Vec<ChatMessage>,
     pub call: CallState,
     pub next_seq: u64,
     pub msg_counter: u64,
     pub notify_enabled: bool,
+    pub active_chat: str,
+    pub active_chat_ts_ms: i64,
 }
 
-pub fn encode_peer_json(p: PeerInfo, now: i64) -> str {
+pub fn lookup_alias(aliases: [PeerAlias], id: str) -> str {
+    for a in aliases {
+        if a.id == id && !a.alias.is_empty() {
+            return a.alias.clone()
+        }
+    }
+    ""
+}
+
+pub fn AppState.set_peer_alias(mut st: AppState, id: str, alias: str) {
+    let trimmed = alias.trim()
+    for i in 0u64..st.aliases.len() {
+        if st.aliases[i].id == id {
+            if trimmed.is_empty() {
+                st.aliases[i].alias = ""
+            } else {
+                st.aliases[i].alias = trimmed.clone()
+            }
+            return
+        }
+    }
+    if !trimmed.is_empty() {
+        st.aliases.push(PeerAlias { id: id.clone(), alias: trimmed })
+    }
+}
+
+pub fn encode_peer_json(p: PeerInfo, now: i64, aliases: [PeerAlias]) -> str {
     let id = json_escape(p.id)
-    let name = json_escape(p.name)
+    let al = lookup_alias(aliases, p.id)
+    let disp = if al.is_empty() { p.name.clone() } else { al.clone() }
+    let name = json_escape(disp)
+    let orig = json_escape(p.name)
+    let al_esc = json_escape(al)
     let ip = json_escape(p.ip)
     let online = p.manual || (now - p.last_seen_ms <= PEER_TIMEOUT_MS)
     let on_b = if online { "true" } else { "false" }
     let man_b = if p.manual { "true" } else { "false" }
-    "{\"id\":\"$id\",\"name\":\"$name\",\"ip\":\"$ip\",\"tcp_port\":${p.tcp_port},\"last_seen_ms\":${p.last_seen_ms},\"online\":$on_b,\"manual\":$man_b}"
+    "{\"id\":\"$id\",\"name\":\"$name\",\"original_name\":\"$orig\",\"alias\":\"$al_esc\",\"ip\":\"$ip\",\"tcp_port\":${p.tcp_port},\"last_seen_ms\":${p.last_seen_ms},\"online\":$on_b,\"manual\":$man_b}"
 }
 
 pub fn AppState.upsert_peer(
@@ -154,6 +192,10 @@ pub fn AppState.add_message(mut st: AppState, move msg: ChatMessage) -> u64 {
         ts: msg.ts,
         outgoing: msg.outgoing,
         acked: msg.acked,
+        seen: msg.seen,
+        reply_to_id: msg.reply_to_id,
+        reply_to_name: msg.reply_to_name,
+        reply_to_text: msg.reply_to_text,
     }
     st.messages.push(move rec)
     // Keep last 500 messages in RAM.
@@ -174,6 +216,106 @@ pub fn AppState.mark_acked(mut st: AppState, msg_id: str) {
             st.messages[i].acked = true
         }
     }
+}
+
+pub fn AppState.mark_seen(mut st: AppState, msg_id: str) -> bool {
+    let changed = false
+    for i in 0u64..st.messages.len() {
+        if st.messages[i].id == msg_id && !st.messages[i].seen {
+            st.messages[i].seen = true
+            st.messages[i].acked = true
+            changed = true
+        }
+    }
+    changed
+}
+
+priv fn parse_voice_ts_ms(name: str) -> Option<i64> {
+    if !name.ends_with(".wav") {
+        return .None
+    }
+    let idx = (try name.find("voice-")).ok()
+    let .Some(pos) = idx else { return .None }
+    let start = pos + 6
+    let end = name.len() - 4
+    if end <= start {
+        return .None
+    }
+    let v: view str = name[start..end]
+    (try std.num.parse_i64(v.to_owned())).ok()
+}
+
+// Delete recorded voice messages (and orphan voice-*.wav files) older than 30 days.
+// Never deletes text messages or non-voice files.
+pub fn AppState.prune_expired_voice_notes(mut st: AppState, now: i64) -> bool needs { std.sys.Fs } {
+    let fdir = files_dir(st.data_dir)
+    let kept: Vec<ChatMessage> = []
+    let changed = false
+    for m in st.messages {
+        let expired_voice = is_voice_note_file(m.kind, m.file_name) && m.ts > 0 && (now - m.ts >= VOICE_RETENTION_MS)
+        if expired_voice {
+            changed = true
+            if !m.stored_name.is_empty() {
+                let _ = try std.sys.Fs.remove(std.path.join(fdir, m.stored_name))
+            }
+        } else {
+            kept.push(m.clone())
+        }
+    }
+    if changed {
+        st.messages = move kept
+        save_history(st.data_dir, st.messages.view_of())
+    }
+    if (try std.sys.Fs.list(fdir)).ok() is .Some(entries) {
+        for e in entries {
+            if e.name.contains("voice-") && e.name.ends_with(".wav") {
+                if parse_voice_ts_ms(e.name) is .Some(vts) {
+                    if vts > 0 && (now - vts >= VOICE_RETENTION_MS) {
+                        let _ = try std.sys.Fs.remove(std.path.join(fdir, e.name))
+                    }
+                }
+            }
+        }
+    }
+    changed
+}
+
+pub fn load_aliases(data_dir: str) -> Vec<PeerAlias> needs { std.sys.Fs } {
+    let out: Vec<PeerAlias> = []
+    let path = std.path.join(data_dir, "aliases.json")
+    let raw = (try std.sys.Fs.read_text(path)).ok() ?? ""
+    if raw.trim().is_empty() {
+        return out
+    }
+    if (try std.json.Value.parse(raw)).ok() is .Some(v) {
+        if v.get_view("aliases") is .Some(arr) {
+            if arr.is_array() {
+                for i in 0u64..arr.len() {
+                    if arr.at_view(i) is .Some(item) {
+                        let id = json_str_field(item, "id")
+                        let alias = json_str_field(item, "alias")
+                        if !id.is_empty() && !alias.is_empty() {
+                            out.push(PeerAlias { id: id, alias: alias })
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn save_aliases(data_dir: str, aliases: [PeerAlias]) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.make_dir_all(data_dir)
+    let items: Vec<str> = []
+    for a in aliases {
+        if !a.id.is_empty() && !a.alias.is_empty() {
+            items.push("{\"id\":\"${json_escape(a.id)}\",\"alias\":\"${json_escape(a.alias)}\"}")
+        }
+    }
+    let path = std.path.join(data_dir, "aliases.json")
+    let body = "{\"aliases\":[${std.text.join(items, ",")}]}\n"
+    let _ = try std.sys.write_text(path, body)
 }
 
 pub fn AppState.next_msg_id(mut st: AppState, ts: i64) -> str {

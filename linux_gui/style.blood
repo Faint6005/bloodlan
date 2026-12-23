@@ -227,13 +227,25 @@ scrolledwindow, scrolledwindow > viewport, list {
 .bubble-file {
     background-color: #5b284b;
     border: none;
-    border-radius: 18px;
+    border-radius: 18px 18px 3px 18px;
+    padding: 10px 14px;
+}
+.bubble-file-in {
+    background-color: #2b2131;
+    border: none;
+    border-radius: 18px 18px 18px 3px;
     padding: 10px 14px;
 }
 .bubble-voice {
     background-color: #432b73;
     border: none;
-    border-radius: 22px;
+    border-radius: 20px 20px 3px 20px;
+    padding: 8px 12px;
+}
+.bubble-voice-in {
+    background-color: #201e25;
+    border: none;
+    border-radius: 20px 20px 20px 3px;
     padding: 8px 12px;
 }
 .bubble-image {
@@ -258,12 +270,6 @@ scrolledwindow, scrolledwindow > viewport, list {
 .msg-meta {
     font-size: 10.5px;
     color: #b7b0c7;
-}
-.voice-wave {
-    font-family: monospace;
-    font-size: 12px;
-    color: #e3d8f8;
-    letter-spacing: 1px;
 }
 .composer-wrap {
     background-color: #111013;
@@ -340,16 +346,29 @@ button.hdr-icon:hover {
 }
 button.copy-icon {
     background-color: transparent;
-    color: rgba(235, 230, 248, 0.45);
+    color: rgba(235, 230, 248, 0.50);
     border-radius: 999px;
-    padding: 0;
+    padding: 2px;
     margin: 0;
-    min-width: 14px;
-    min-height: 14px;
+    min-width: 22px;
+    min-height: 22px;
 }
 button.copy-icon:hover {
     background-color: rgba(255, 255, 255, 0.14);
     color: #ffffff;
+}
+button.side-action {
+    background-color: transparent;
+    color: rgba(200, 195, 212, 0.45);
+    border-radius: 999px;
+    padding: 2px;
+    margin: 0;
+    min-width: 22px;
+    min-height: 22px;
+}
+button.side-action:hover {
+    background-color: #2b2636;
+    color: #e4e2e9;
 }
 button.attach-send {
     background-color: #bfa6f2;
@@ -420,11 +439,15 @@ button.danger {
     font-weight: 600;
 }
 button.media-btn {
-    background-color: rgba(255, 255, 255, 0.14);
+    background-color: rgba(255, 255, 255, 0.16);
     color: #f4eeff;
-    border-radius: 14px;
-    padding: 4px 10px;
-    font-size: 12px;
+    border-radius: 999px;
+    padding: 4px;
+    min-width: 34px;
+    min-height: 34px;
+}
+button.media-btn:hover {
+    background-color: rgba(255, 255, 255, 0.26);
 }
 .toast {
     background-color: #2d2738;
@@ -445,6 +468,140 @@ button.media-btn {
 .empty-hint {
     color: #a49fb0;
     font-size: 13.5px;
+}
+.reply-bar {
+    background-color: #1c1923;
+    border-top: 1px solid #2e2938;
+    border-left: 3px solid #bfa6f2;
+    padding: 6px 12px 6px 12px;
+}
+.reply-bar-title {
+    color: #bfa6f2;
+    font-size: 11.5px;
+    font-weight: 700;
+}
+.reply-bar-text {
+    color: #c8c3d4;
+    font-size: 12px;
+}
+.reply-quote {
+    background-color: rgba(191, 166, 242, 0.12);
+    border-left: 3px solid #bfa6f2;
+    border-radius: 6px;
+    padding: 4px 8px;
+    margin-bottom: 4px;
+}
+.reply-quote-name {
+    color: #d6c4fb;
+    font-size: 11px;
+    font-weight: 700;
+}
+.reply-quote-text {
+    color: #cbc4d8;
+    font-size: 11.5px;
+}
+.file-badge {
+    background-color: #3d2140;
+    color: #f4d6e8;
+    border-radius: 10px;
+    padding: 6px 8px;
+    font-size: 11px;
+    font-weight: 800;
+    min-width: 40px;
+}
+.file-badge-apk {
+    background-color: #1d5740;
+    color: #d5ffeb;
+    border-radius: 10px;
+    padding: 6px 8px;
+    font-size: 11px;
+    font-weight: 800;
+    min-width: 40px;
+}
+.file-badge-pdf {
+    background-color: #6b2632;
+    color: #ffe0e5;
+    border-radius: 10px;
+    padding: 6px 8px;
+    font-size: 11px;
+    font-weight: 800;
+    min-width: 40px;
+}
+.file-badge-zip {
+    background-color: #5c4319;
+    color: #ffebc7;
+    border-radius: 10px;
+    padding: 6px 8px;
+    font-size: 11px;
+    font-weight: 800;
+    min-width: 40px;
+}
+button.image-btn {
+    background-color: transparent;
+    border: none;
+    border-radius: 12px;
+    padding: 0;
+    margin: 0;
+}
+button.image-btn:hover {
+    background-color: rgba(255, 255, 255, 0.06);
+}
+button.emoji-cell {
+    background-color: transparent;
+    border: none;
+    border-radius: 10px;
+    padding: 4px;
+    font-size: 19px;
+    min-width: 34px;
+    min-height: 34px;
+}
+button.emoji-cell:hover {
+    background-color: #363046;
+}
+popover.emoji-pop {
+    background-color: #201e25;
+    border: 1px solid #353042;
+    border-radius: 16px;
+    padding: 8px;
+}
+.viewer-root {
+    background-color: #0e0d10;
+}
+.viewer-bar {
+    background-color: #19171c;
+    border-bottom: 1px solid #26222d;
+    padding: 8px 14px;
+}
+.dialog-root {
+    background-color: #19171c;
+    padding: 16px;
+}
+.dialog-sub {
+    color: #a49fb0;
+    font-size: 12px;
+}
+progressbar trough {
+    background-color: rgba(255, 255, 255, 0.16);
+    border: none;
+    border-radius: 999px;
+    min-height: 4px;
+}
+progressbar progress {
+    background-color: #bfa6f2;
+    border: none;
+    border-radius: 999px;
+    min-height: 4px;
+}
+button.file-open-btn {
+    background-color: rgba(255, 255, 255, 0.16);
+    color: #fff2fa;
+    border-radius: 14px;
+    padding: 4px 12px;
+    font-size: 12px;
+    font-weight: 700;
+}
+button.file-open-btn:hover {
+    background-color: rgba(255, 255, 255, 0.25);
 }
 """
 }

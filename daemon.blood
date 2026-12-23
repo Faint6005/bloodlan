@@ -153,9 +153,17 @@ pub fn send_hello_udp(udp_fd: std.os.Fd, st: AppState, target_ip: std.sys.Ipv4Ad
     let _ = try std.sys.Net.send_to(udp_fd, dst, raw)
 }
 
-priv fn send_chat_to_target(mut st: AppState, to_id: str, text: str) -> ChatMessage needs { std.sys.Clock, std.sys.Fs, std.sys.Net } {
+priv fn send_chat_to_target(
+    mut st: AppState,
+    to_id: str,
+    text: str,
+    reply_to_id: str,
+    reply_to_name: str,
+    reply_to_text: str,
+) -> ChatMessage needs { std.sys.Clock, std.sys.Fs, std.sys.Net } {
     let ts = now_ms()
     let msg_id = st.next_msg_id(ts)
+    let rtext_clip = clip_utf8(reply_to_text, 140)
     let msg = ChatMessage {
         seq: 0,
         id: move msg_id,
@@ -171,6 +179,10 @@ priv fn send_chat_to_target(mut st: AppState, to_id: str, text: str) -> ChatMess
         ts: ts,
         outgoing: true,
         acked: false,
+        seen: false,
+        reply_to_id: reply_to_id.clone(),
+        reply_to_name: reply_to_name.clone(),
+        reply_to_text: rtext_clip.clone(),
     }
     let wire = encode_msg_wire(msg)
     let sent_any: bool = false
@@ -204,6 +216,10 @@ priv fn send_chat_to_target(mut st: AppState, to_id: str, text: str) -> ChatMess
         ts: msg.ts,
         outgoing: true,
         acked: sent_any,
+        seen: false,
+        reply_to_id: reply_to_id.clone(),
+        reply_to_name: reply_to_name.clone(),
+        reply_to_text: rtext_clip.clone(),
     }
     let seq = st.add_message(move saved)
     save_history(st.data_dir, st.messages.view_of())
@@ -222,6 +238,10 @@ priv fn send_chat_to_target(mut st: AppState, to_id: str, text: str) -> ChatMess
         ts: msg.ts,
         outgoing: true,
         acked: sent_any,
+        seen: false,
+        reply_to_id: reply_to_id.clone(),
+        reply_to_name: reply_to_name.clone(),
+        reply_to_text: rtext_clip,
     }
 }
 
@@ -230,6 +250,9 @@ priv fn send_file_to_target(
     to_id: str,
     src_path: str,
     override_kind: str,
+    reply_to_id: str,
+    reply_to_name: str,
+    reply_to_text: str,
 ) -> ChatMessage needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { LanError } {
     let raw_bytes = std.sys.Fs.read(src_path) catch {
         std.sys.IoError { .. } => fail make_err("could not read file: $src_path"),
@@ -250,6 +273,7 @@ priv fn send_file_to_target(
     std.sys.Fs.write(dst_path, raw_bytes.clone()) catch {
         std.sys.IoError { .. } => fail make_err("could not store local copy of file"),
     }
+    let rtext_clip = clip_utf8(reply_to_text, 140)
     let hdr = FileHeader {
         id: msg_id.clone(),
         from_id: st.identity.id.clone(),
@@ -260,6 +284,9 @@ priv fn send_file_to_target(
         file_size: raw_bytes.len(),
         mime: mime.clone(),
         ts: ts,
+        reply_to_id: reply_to_id.clone(),
+        reply_to_name: reply_to_name.clone(),
+        reply_to_text: rtext_clip.clone(),
     }
     let hdr_line = encode_file_header(hdr)
     let sent_any: bool = false
@@ -293,6 +320,10 @@ priv fn send_file_to_target(
         ts: ts,
         outgoing: true,
         acked: sent_any,
+        seen: false,
+        reply_to_id: reply_to_id.clone(),
+        reply_to_name: reply_to_name.clone(),
+        reply_to_text: rtext_clip.clone(),
     }
     let seq = st.add_message(move saved)
     save_history(st.data_dir, st.messages.view_of())
@@ -311,6 +342,10 @@ priv fn send_file_to_target(
         ts: ts,
         outgoing: true,
         acked: sent_any,
+        seen: false,
+        reply_to_id: reply_to_id.clone(),
+        reply_to_name: reply_to_name.clone(),
+        reply_to_text: rtext_clip,
     }
 }
 
@@ -353,8 +388,15 @@ priv fn pick_local_ip(peer_ip: str) -> str needs { std.sys.Net } {
     "127.0.0.1"
 }
 
-priv fn is_recorded_voice_note(kind: str, file_name: str) -> bool {
-    kind == "audio" && file_name.starts_with("voice-") && file_name.ends_with(".wav")
+priv fn should_suppress_notify(st: AppState, to_id: str, from_id: str, now: i64) -> bool {
+    if st.active_chat.is_empty() || (now - st.active_chat_ts_ms) > 4000 {
+        return false
+    }
+    if to_id == "all" {
+        st.active_chat == "all"
+    } else {
+        st.active_chat == from_id
+    }
 }
 
 priv fn auto_save_incoming_file(sender_name: str, file_name: str, data: Vec<u8>) needs { std.sys.Env, std.sys.Fs } {
@@ -455,7 +497,7 @@ priv fn handle_peer_conn(mut st: AppState, move fd: std.os.Fd) needs { std.sys.C
             let _ = try std.sys.Fs.make_dir_all(fdir)
             let dst_path = std.path.join(fdir, stored_name)
             let body_vec = std.bytes.Bytes.into_vec(move body)
-            if !is_recorded_voice_note(hdr.kind, safe_name) {
+            if !is_voice_note_file(hdr.kind, safe_name) {
                 auto_save_incoming_file(hdr.from_name, safe_name, body_vec.clone())
             }
             let _ = try std.sys.Fs.write(dst_path, body_vec)
@@ -487,10 +529,15 @@ priv fn handle_peer_conn(mut st: AppState, move fd: std.os.Fd) needs { std.sys.C
                     ts: hdr.ts,
                     outgoing: false,
                     acked: false,
+                    seen: false,
+                    reply_to_id: hdr.reply_to_id.clone(),
+                    reply_to_name: hdr.reply_to_name.clone(),
+                    reply_to_text: hdr.reply_to_text.clone(),
                 })
                 save_history(st.data_dir, st.messages.view_of())
-                if st.notify_enabled {
-                    notify_desktop(fname, label)
+                if st.notify_enabled && !should_suppress_notify(st, hdr.to_id, fid, now_ms()) {
+                    let alias = lookup_alias(st.aliases.view_of(), fid)
+                    notify_desktop(if alias.is_empty() { fname } else { alias }, label)
                 }
             }
             if find_peer_by_id(st.peers.view_of(), fid) is .Some(peer) {
@@ -511,6 +558,11 @@ priv fn handle_peer_conn(mut st: AppState, move fd: std.os.Fd) needs { std.sys.C
             .Ack { pkt: a } => {
                 st.mark_acked(a.msg_id)
                 save_history(st.data_dir, st.messages.view_of())
+            },
+            .Seen { pkt: s } => {
+                if st.mark_seen(s.msg_id) {
+                    save_history(st.data_dir, st.messages.view_of())
+                }
             },
             .Call { sig } => {
                 if sig.from_id == st.identity.id {
@@ -567,10 +619,12 @@ priv fn handle_peer_conn(mut st: AppState, move fd: std.os.Fd) needs { std.sys.C
                 let fid = msg.from_id.clone()
                 let fname = msg.from_name.clone()
                 let text = msg.text.clone()
+                let m_to = msg.to_id.clone()
                 let _ = st.add_message(move msg)
                 save_history(st.data_dir, st.messages.view_of())
-                if st.notify_enabled {
-                    notify_desktop(fname, text)
+                if st.notify_enabled && !should_suppress_notify(st, m_to, fid, now_ms()) {
+                    let alias = lookup_alias(st.aliases.view_of(), fid)
+                    notify_desktop(if alias.is_empty() { fname } else { alias }, text)
                 }
                 // Best-effort TCP ACK back to sender if known.
                 if find_peer_by_id(st.peers.view_of(), fid) is .Some(peer) {
@@ -642,10 +696,62 @@ priv fn handle_http_conn(
         let now = now_ms()
         let items: Vec<str> = []
         for p in st.peers {
-            items.push(encode_peer_json(p, now))
+            items.push(encode_peer_json(p, now, st.aliases.view_of()))
         }
         let body = "{\"peers\":[${std.text.join(items, ",")}]}"
         resp = http_json("200 OK", body)
+    } else if req.method == "POST" && req.path == "/api/peer/alias" {
+        let parsed = (try std.json.Value.parse(req.body)).ok()
+        if parsed is .Some(val) {
+            let pid = json_str_field(val, "id").trim()
+            let alias = json_str_field(val, "alias").trim()
+            if pid.is_empty() {
+                resp = http_json("400 Bad Request", "{\"error\":\"missing id\"}")
+            } else {
+                st.set_peer_alias(pid, alias)
+                save_aliases(st.data_dir, st.aliases.view_of())
+                resp = http_json("200 OK", "{\"ok\":true}")
+            }
+        } else {
+            resp = http_json("400 Bad Request", "{\"error\":\"invalid JSON\"}")
+        }
+    } else if req.method == "POST" && req.path == "/api/active-chat" {
+        let parsed = (try std.json.Value.parse(req.body)).ok()
+        let peer = if parsed is .Some(val) { json_str_field(val, "peer").trim() } else { "" }
+        st.active_chat = peer
+        st.active_chat_ts_ms = now_ms()
+        resp = http_json("200 OK", "{\"ok\":true}")
+    } else if req.method == "POST" && req.path == "/api/seen" {
+        let parsed = (try std.json.Value.parse(req.body)).ok()
+        let target_peer = if parsed is .Some(val) { json_str_field(val, "to") } else { "" }
+        let changed = false
+        for i in 0u64..st.messages.len() {
+            if st.messages[i].outgoing || st.messages[i].seen {
+                continue
+            }
+            let in_thread = if target_peer.is_empty() {
+                false
+            } else if target_peer == "all" {
+                st.messages[i].to_id == "all"
+            } else {
+                st.messages[i].to_id != "all" && (st.messages[i].from_id == target_peer || st.messages[i].to_id == target_peer)
+            }
+            if !in_thread {
+                continue
+            }
+            st.messages[i].seen = true
+            changed = true
+            let fid = st.messages[i].from_id.clone()
+            let mid = st.messages[i].id.clone()
+            if find_peer_by_id(st.peers.view_of(), fid) is .Some(peer) {
+                let pkt = encode_seen(SeenPacket { msg_id: mid, from_id: st.identity.id.clone() })
+                let _ = send_tcp_line(peer.ip, peer.tcp_port, pkt)
+            }
+        }
+        if changed {
+            save_history(st.data_dir, st.messages.view_of())
+        }
+        resp = http_json("200 OK", "{\"ok\":true}")
     } else if req.method == "GET" && req.path == "/api/messages" {
         let since_raw = query_param(req.query, "since") ?? "0"
         let since = (try std.num.parse_u64(since_raw)).ok() ?? 0
@@ -675,10 +781,13 @@ priv fn handle_http_conn(
             let to_raw = json_str_field(val, "to")
             let to_id = if to_raw.is_empty() { "all" } else { to_raw }
             let text = json_str_field(val, "text")
+            let rid = json_str_field(val, "reply_to_id")
+            let rname = json_str_field(val, "reply_to_name")
+            let rtext = json_str_field(val, "reply_to_text")
             if text.trim().is_empty() {
                 resp = http_json("400 Bad Request", "{\"error\":\"empty text\"}")
             } else {
-                let saved = send_chat_to_target(mut st, to_id, text)
+                let saved = send_chat_to_target(mut st, to_id, text, rid, rname, rtext)
                 resp = http_json("200 OK", "{\"ok\":true,\"message\":${encode_msg_record(saved)}}")
             }
         } else {
@@ -798,10 +907,13 @@ priv fn handle_http_conn(
             let to_id = if to_raw.is_empty() { "all" } else { to_raw }
             let src_path = json_str_field(val, "path")
             let kind = json_str_field(val, "kind")
+            let rid = json_str_field(val, "reply_to_id")
+            let rname = json_str_field(val, "reply_to_name")
+            let rtext = json_str_field(val, "reply_to_text")
             if src_path.trim().is_empty() {
                 resp = http_json("400 Bad Request", "{\"error\":\"missing path\"}")
             } else {
-                let res = try send_file_to_target(mut st, to_id, src_path, kind)
+                let res = try send_file_to_target(mut st, to_id, src_path, kind, rid, rname, rtext)
                 match res {
                     .Ok(saved) => {
                         resp = http_json("200 OK", "{\"ok\":true,\"message\":${encode_msg_record(saved)}}")
@@ -842,7 +954,7 @@ priv fn handle_http_conn(
             let wav = encode_wav_s16le(vnote_pcm.view_of(), 16000)
             vnote_pcm.clear()
             let _ = try std.sys.Fs.write(wav_path, wav)
-            let sres = try send_file_to_target(mut st, vnote_target, wav_path, "audio")
+            let sres = try send_file_to_target(mut st, vnote_target, wav_path, "audio", "", "", "")
             match sres {
                 .Ok(saved) => {
                     resp = http_json("200 OK", "{\"ok\":true,\"sent\":true,\"message\":${encode_msg_record(saved)}}")
@@ -856,27 +968,37 @@ priv fn handle_http_conn(
         let rec_b = if vnote_active { "true" } else { "false" }
         let elapsed = if vnote_active { now_ms() - vnote_started_ms } else { 0 }
         resp = http_json("200 OK", "{\"recording\":$rec_b,\"elapsed_ms\":$elapsed,\"bytes\":${vnote_pcm.len()}}")
-    } else if req.method == "POST" && req.path == "/api/open-file" {
+    } else if req.method == "POST" && (req.path == "/api/open-file" || req.path == "/api/reveal-file") {
         let parsed = (try std.json.Value.parse(req.body)).ok()
         let name = if parsed is .Some(v) { json_str_field(v, "name") } else { "" }
-        let open_target = if name.is_empty() {
-            files_dir(st.data_dir)
-        } else if name.contains("/") || name.contains("..") {
-            files_dir(st.data_dir)
+        let reveal = req.path == "/api/reveal-file"
+        let fdir = files_dir(st.data_dir)
+        let _ = try std.sys.Fs.make_dir_all(fdir)
+        let open_target = if name.is_empty() || name.contains("/") || name.contains("..") {
+            fdir.clone()
         } else {
-            std.path.join(files_dir(st.data_dir), name)
+            let p1 = std.path.join(fdir, name)
+            if reveal {
+                fdir.clone()
+            } else {
+                p1
+            }
         }
-        let _ = try std.sys.Fs.make_dir_all(files_dir(st.data_dir))
-        let cmd = std.sys.Command {
-            program: "xdg-open",
-            args: [move open_target],
-            cwd: "",
-            stdout: .Null,
-            stderr: .Null,
-            timeout_ns: 5_000_000_000,
+        if !name.is_empty() && !reveal && (try std.sys.Fs.exists(open_target)).ok() != .Some(true) {
+            resp = http_json("404 Not Found", "{\"error\":\"file not found\"}")
+        } else {
+            let script = "nohup xdg-open \"$1\" >/dev/null 2>&1 </dev/null &"
+            let cmd = std.sys.Command {
+                program: "sh",
+                args: ["-c", script, "lanmsg-open", move open_target],
+                cwd: "",
+                stdout: .Null,
+                stderr: .Null,
+                timeout_ns: 2_000_000_000,
+            }
+            let _ = try std.sys.run_bytes(cmd, 256)
+            resp = http_json("200 OK", "{\"ok\":true}")
         }
-        let _ = try std.sys.run_bytes(cmd, 1024)
-        resp = http_json("200 OK", "{\"ok\":true}")
     } else if req.method == "POST" && req.path == "/api/stop" {
         should_stop = true
         resp = http_json("200 OK", "{\"ok\":true}")
@@ -895,6 +1017,7 @@ pub fn run_daemon(cfg: DaemonConfig) -> u8 needs { std.sys.Clock, std.sys.Env, s
 
     let ident = load_or_create_identity(cfg.data_dir, cfg.name)
     let (hist, next_seq) = load_history(cfg.data_dir)
+    let aliases = load_aliases(cfg.data_dir)
     let st = AppState {
         identity: move ident,
         data_dir: cfg.data_dir.clone(),
@@ -903,12 +1026,16 @@ pub fn run_daemon(cfg: DaemonConfig) -> u8 needs { std.sys.Clock, std.sys.Env, s
         mcast_port: cfg.mcast_port,
         audio_port: cfg.audio_port,
         peers: [],
+        aliases: move aliases,
         messages: move hist,
         call: idle_call_state(),
         next_seq: next_seq,
         msg_counter: 0,
         notify_enabled: cfg.notify,
+        active_chat: "",
+        active_chat_ts_ms: 0,
     }
+    let _ = st.prune_expired_voice_notes(now_ms())
     for raw_peer in cfg.initial_peers {
         if (try parse_host_port(raw_peer, DEFAULT_TCP_PORT)).ok() is .Some((host, port)) {
             st.upsert_peer("manual-$host-$port", "", host, port, now_ms(), true)
@@ -979,6 +1106,7 @@ pub fn run_daemon(cfg: DaemonConfig) -> u8 needs { std.sys.Clock, std.sys.Env, s
     )
 
     let last_beacon: u64 = 0
+    let last_voice_prune: u64 = 0
     let should_stop: bool = false
     let udp_buf = std.bytes.Bytes.with_capacity(4096)
     let voice_rx_buf = std.bytes.Bytes.with_capacity(2048)
@@ -997,6 +1125,10 @@ pub fn run_daemon(cfg: DaemonConfig) -> u8 needs { std.sys.Clock, std.sys.Env, s
             last_beacon = now_mono
             if udp_opt is .Some(ufd) {
                 send_hello_udp(ufd, st, mcast_group, cfg.mcast_port)
+            }
+            if last_voice_prune == 0 || now_mono - last_voice_prune >= 3_600_000_000_000 {
+                last_voice_prune = now_mono
+                let _ = st.prune_expired_voice_notes(now_ms())
             }
             st.prune_expired_peers(now_ms())
         }

@@ -51,6 +51,8 @@ class LanmsgService : Service() {
         const val EXTRA_SPEAKER = "speaker"
         @Volatile
         var speakerOn: Boolean = false
+        @Volatile
+        var activeChatPeer: String? = null
     }
 
     private fun applyAudioRoute(active: Boolean) {
@@ -216,7 +218,7 @@ class LanmsgService : Service() {
         val safeSender = sanitizeSegment(senderName, "unknown-device")
         val safeFile = sanitizeSegment(fileName, "file")
         val urlStr = "http://127.0.0.1:$HTTP_PORT/api/files/${URLEncoder.encode(storedName, "UTF-8").replace("+", "%20")}"
-        val resolvedMime = mime.ifEmpty { "application/octet-stream" }
+        val resolvedMime = LanmsgFileProvider.resolveMime(safeFile, mime)
         try {
             val conn = URL(urlStr).openConnection() as HttpURLConnection
             conn.connectTimeout = 2000
@@ -291,21 +293,27 @@ class LanmsgService : Service() {
                         start()
                     }
                 }
-                val text = when (kind) {
-                    "image" -> "Saved image to Downloads/lanmsg/$from"
-                    "video" -> "Saved video to Downloads/lanmsg/$from"
-                    "audio" -> if (isVoiceNote) "Sent a voice message" else "Saved audio to Downloads/lanmsg/$from"
-                    "file" -> "Saved $fileName to Downloads/lanmsg/$from"
-                    else -> m.optString("text", "")
+                val fromId = m.optString("from_id", "")
+                val toId = m.optString("to", "all")
+                val viewing = activeChatPeer
+                val suppressPopup = viewing != null && (if (toId == "all") viewing == "all" else viewing == fromId)
+                if (!suppressPopup) {
+                    val text = when (kind) {
+                        "image" -> "Saved image to Downloads/lanmsg/$from"
+                        "video" -> "Saved video to Downloads/lanmsg/$from"
+                        "audio" -> if (isVoiceNote) "Sent a voice message" else "Saved audio to Downloads/lanmsg/$from"
+                        "file" -> "Saved $fileName to Downloads/lanmsg/$from"
+                        else -> m.optString("text", "")
+                    }
+                    val popup = Notification.Builder(this, CH_MSG)
+                        .setContentTitle(from)
+                        .setContentText(text)
+                        .setSmallIcon(android.R.drawable.stat_notify_chat)
+                        .setContentIntent(openAppIntent())
+                        .setAutoCancel(true)
+                        .build()
+                    mgr.notify(msgNotifId++, popup)
                 }
-                val popup = Notification.Builder(this, CH_MSG)
-                    .setContentTitle(from)
-                    .setContentText(text)
-                    .setSmallIcon(android.R.drawable.stat_notify_chat)
-                    .setContentIntent(openAppIntent())
-                    .setAutoCancel(true)
-                    .build()
-                mgr.notify(msgNotifId++, popup)
             }
         }
     }

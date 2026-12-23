@@ -17,7 +17,6 @@ pub const KEY_O: u32 = 111
 pub const KEY_V: u32 = 118
 pub const KEY_ESCAPE: u32 = 65307
 pub const GDK_SHIFT_MASK: u32 = 1
-pub const GTK_ALIGN_FILL: i32 = 0
 pub const GTK_ALIGN_START: i32 = 1
 pub const GTK_ALIGN_END: i32 = 2
 pub const GTK_ALIGN_CENTER: i32 = 3
@@ -30,6 +29,8 @@ pub const G_TYPE_OBJECT: u64 = 80
 pub const GST_STATE_NULL: i32 = 1
 pub const GST_STATE_PAUSED: i32 = 3
 pub const GST_STATE_PLAYING: i32 = 4
+pub const GST_FORMAT_TIME: i32 = 3
+pub const GTK_POS_TOP: i32 = 2
 
 pub extern service Gtk {
     fn init(argc: Option<std.ffi.Ptr<i32>>, argv: Option<std.ffi.Ptr<u64>>) = "gtk_init";
@@ -43,9 +44,10 @@ pub extern service Gtk {
     fn window_set_titlebar(w: std.ffi.MutPtr<u8>, bar: std.ffi.MutPtr<u8>) = "gtk_window_set_titlebar";
     fn window_set_icon_from_file(w: std.ffi.MutPtr<u8>, path: std.ffi.CStr, err: Option<std.ffi.MutPtr<u8>>) -> i32 = "gtk_window_set_icon_from_file";
     fn window_set_default_icon_name(name: std.ffi.CStr) = "gtk_window_set_default_icon_name";
-    fn window_get_size(w: std.ffi.MutPtr<u8>, mut width: i32, mut height: i32) = "gtk_window_get_size";
-    fn window_resize(w: std.ffi.MutPtr<u8>, width: i32, height: i32) = "gtk_window_resize";
     fn window_present(w: std.ffi.MutPtr<u8>) = "gtk_window_present";
+    fn window_set_transient_for(w: std.ffi.MutPtr<u8>, parent: std.ffi.MutPtr<u8>) = "gtk_window_set_transient_for";
+    fn window_set_modal(w: std.ffi.MutPtr<u8>, modal: i32) = "gtk_window_set_modal";
+    fn window_is_active(w: std.ffi.MutPtr<u8>) -> i32 = "gtk_window_is_active";
     fn window_add_accel_group(w: std.ffi.MutPtr<u8>, grp: std.ffi.MutPtr<u8>) = "gtk_window_add_accel_group";
     fn screen_get_width(scr: std.ffi.MutPtr<u8>) -> i32 = "gdk_screen_get_width";
     fn screen_get_height(scr: std.ffi.MutPtr<u8>) -> i32 = "gdk_screen_get_height";
@@ -69,6 +71,7 @@ pub extern service Gtk {
     fn widget_set_margin_bottom(w: std.ffi.MutPtr<u8>, m: i32) = "gtk_widget_set_margin_bottom";
     fn widget_get_style_context(w: std.ffi.MutPtr<u8>) -> std.ffi.MutPtr<u8> = "gtk_widget_get_style_context";
     fn widget_add_accelerator(w: std.ffi.MutPtr<u8>, sig: std.ffi.CStr, grp: std.ffi.MutPtr<u8>, key: u32, mods: u32, flags: i32) = "gtk_widget_add_accelerator";
+    fn widget_grab_focus(w: std.ffi.MutPtr<u8>) = "gtk_widget_grab_focus";
     fn widget_destroy(w: std.ffi.MutPtr<u8>) = "gtk_widget_destroy";
     fn widget_get_allocated_width(w: std.ffi.MutPtr<u8>) -> i32 = "gtk_widget_get_allocated_width";
     fn widget_get_allocated_height(w: std.ffi.MutPtr<u8>) -> i32 = "gtk_widget_get_allocated_height";
@@ -91,7 +94,6 @@ pub extern service Gtk {
     fn box_pack_end(b: std.ffi.MutPtr<u8>, child: std.ffi.MutPtr<u8>, expand: i32, fill: i32, pad: u32) = "gtk_box_pack_end";
     fn container_add(c: std.ffi.MutPtr<u8>, child: std.ffi.MutPtr<u8>) = "gtk_container_add";
     fn bin_get_child(bin: std.ffi.MutPtr<u8>) -> Option<std.ffi.MutPtr<u8>> = "gtk_bin_get_child";
-    fn container_set_border_width(c: std.ffi.MutPtr<u8>, bw: u32) = "gtk_container_set_border_width";
 
     fn paned_new(orient: i32) -> std.ffi.MutPtr<u8> = "gtk_paned_new";
     fn paned_pack1(p: std.ffi.MutPtr<u8>, child: std.ffi.MutPtr<u8>, resize: i32, shrink: i32) = "gtk_paned_pack1";
@@ -108,6 +110,7 @@ pub extern service Gtk {
 
     fn label_new(text: std.ffi.CStr) -> std.ffi.MutPtr<u8> = "gtk_label_new";
     fn label_set_text(lbl: std.ffi.MutPtr<u8>, text: std.ffi.CStr) = "gtk_label_set_text";
+    fn label_set_markup(lbl: std.ffi.MutPtr<u8>, markup: std.ffi.CStr) = "gtk_label_set_markup";
     fn label_set_line_wrap(lbl: std.ffi.MutPtr<u8>, wrap: i32) = "gtk_label_set_line_wrap";
     fn label_set_line_wrap_mode(lbl: std.ffi.MutPtr<u8>, mode: i32) = "gtk_label_set_line_wrap_mode";
     fn label_set_selectable(lbl: std.ffi.MutPtr<u8>, sel: i32) = "gtk_label_set_selectable";
@@ -118,7 +121,6 @@ pub extern service Gtk {
     fn button_new() -> std.ffi.MutPtr<u8> = "gtk_button_new";
     fn button_new_with_label(label: std.ffi.CStr) -> std.ffi.MutPtr<u8> = "gtk_button_new_with_label";
     fn button_new_from_icon_name(icon: std.ffi.CStr, size: i32) -> std.ffi.MutPtr<u8> = "gtk_button_new_from_icon_name";
-    fn button_set_label(btn: std.ffi.MutPtr<u8>, label: std.ffi.CStr) = "gtk_button_set_label";
     fn button_set_image(btn: std.ffi.MutPtr<u8>, img: std.ffi.MutPtr<u8>) = "gtk_button_set_image";
     fn button_set_always_show_image(btn: std.ffi.MutPtr<u8>, always: i32) = "gtk_button_set_always_show_image";
     fn image_new_from_icon_name(icon: std.ffi.CStr, size: i32) -> std.ffi.MutPtr<u8> = "gtk_image_new_from_icon_name";
@@ -141,7 +143,16 @@ pub extern service Gtk {
     fn overlay_new() -> std.ffi.MutPtr<u8> = "gtk_overlay_new";
     fn overlay_add_overlay(ov: std.ffi.MutPtr<u8>, child: std.ffi.MutPtr<u8>) = "gtk_overlay_add_overlay";
     fn overlay_set_overlay_pass_through(ov: std.ffi.MutPtr<u8>, child: std.ffi.MutPtr<u8>, pass: i32) = "gtk_overlay_set_overlay_pass_through";
-    fn separator_new(orient: i32) -> std.ffi.MutPtr<u8> = "gtk_separator_new";
+    fn popover_new(relative_to: std.ffi.MutPtr<u8>) -> std.ffi.MutPtr<u8> = "gtk_popover_new";
+    fn popover_set_position(pop: std.ffi.MutPtr<u8>, pos: i32) = "gtk_popover_set_position";
+    fn popover_popup(pop: std.ffi.MutPtr<u8>) = "gtk_popover_popup";
+    fn popover_popdown(pop: std.ffi.MutPtr<u8>) = "gtk_popover_popdown";
+    fn grid_new() -> std.ffi.MutPtr<u8> = "gtk_grid_new";
+    fn grid_attach(grid: std.ffi.MutPtr<u8>, child: std.ffi.MutPtr<u8>, left: i32, top: i32, width: i32, height: i32) = "gtk_grid_attach";
+    fn grid_set_row_spacing(grid: std.ffi.MutPtr<u8>, sp: u32) = "gtk_grid_set_row_spacing";
+    fn grid_set_column_spacing(grid: std.ffi.MutPtr<u8>, sp: u32) = "gtk_grid_set_column_spacing";
+    fn progress_bar_new() -> std.ffi.MutPtr<u8> = "gtk_progress_bar_new";
+    fn progress_bar_set_fraction(pb: std.ffi.MutPtr<u8>, frac: f64) = "gtk_progress_bar_set_fraction";
 
     fn menu_new() -> std.ffi.MutPtr<u8> = "gtk_menu_new";
     fn menu_item_new_with_label(label: std.ffi.CStr) -> std.ffi.MutPtr<u8> = "gtk_menu_item_new_with_label";
@@ -226,6 +237,8 @@ pub extern service Gst {
     fn bus_pop_filtered(bus: std.ffi.MutPtr<u8>, types: u32) -> Option<std.ffi.MutPtr<u8>> = "gst_bus_pop_filtered";
     fn message_unref(msg: std.ffi.MutPtr<u8>) = "gst_message_unref";
     fn object_unref(obj: std.ffi.MutPtr<u8>) = "gst_object_unref";
+    fn element_query_position(elem: std.ffi.MutPtr<u8>, fmt: i32, mut cur: i64) -> i32 = "gst_element_query_position";
+    fn element_query_duration(elem: std.ffi.MutPtr<u8>, fmt: i32, mut dur: i64) -> i32 = "gst_element_query_duration";
 }
 
 pub fn ptr_nonzero(p: std.ffi.MutPtr<u8>) -> bool {

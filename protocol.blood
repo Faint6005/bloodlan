@@ -10,6 +10,20 @@ pub const PEER_TIMEOUT_MS: i64 = 15000
 pub const BEACON_INTERVAL_NS: u64 = 3_000_000_000
 pub const MAX_MSG_BYTES: u64 = 65536
 pub const MAX_FILE_BYTES: u64 = 200 * 1024 * 1024
+pub const VOICE_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000
+
+pub fn is_voice_note_file(kind: str, file_name: str) -> bool {
+    kind == "audio" && file_name.starts_with("voice-") && file_name.ends_with(".wav")
+}
+
+pub fn clip_utf8(s: str, max_bytes: u64) -> str {
+    if s.len() <= max_bytes {
+        return s.clone()
+    }
+    let end = s.floor_char_boundary(max_bytes)
+    let v: view str = s[0..end]
+    v.to_owned()
+}
 
 pub struct LanError {
     pub message: str,
@@ -168,6 +182,10 @@ pub struct ChatMessage {
     pub ts: i64,
     pub outgoing: bool,
     pub acked: bool,
+    pub seen: bool,
+    pub reply_to_id: str,
+    pub reply_to_name: str,
+    pub reply_to_text: str,
 }
 
 pub struct FileHeader {
@@ -180,9 +198,17 @@ pub struct FileHeader {
     pub file_size: u64,
     pub mime: str,
     pub ts: i64,
+    pub reply_to_id: str,
+    pub reply_to_name: str,
+    pub reply_to_text: str,
 }
 
 pub struct AckPacket {
+    pub msg_id: str,
+    pub from_id: str,
+}
+
+pub struct SeenPacket {
     pub msg_id: str,
     pub from_id: str,
 }
@@ -202,6 +228,7 @@ pub enum WirePacket {
     Hello { pkt: HelloPacket },
     Msg { msg: ChatMessage },
     Ack { pkt: AckPacket },
+    Seen { pkt: SeenPacket },
     Call { sig: CallSignal },
     File { hdr: FileHeader },
 }
@@ -214,7 +241,10 @@ pub fn encode_file_header(f: FileHeader) -> str {
     let kind = json_escape(f.kind)
     let fnm = json_escape(f.file_name)
     let mime = json_escape(f.mime)
-    "{\"type\":\"file\",\"id\":\"$id\",\"from_id\":\"$fid\",\"from_name\":\"$fname\",\"to\":\"$to\",\"kind\":\"$kind\",\"file_name\":\"$fnm\",\"file_size\":${f.file_size},\"mime\":\"$mime\",\"ts\":${f.ts}}\n"
+    let rid = json_escape(f.reply_to_id)
+    let rname = json_escape(f.reply_to_name)
+    let rtext = json_escape(f.reply_to_text)
+    "{\"type\":\"file\",\"id\":\"$id\",\"from_id\":\"$fid\",\"from_name\":\"$fname\",\"to\":\"$to\",\"kind\":\"$kind\",\"file_name\":\"$fnm\",\"file_size\":${f.file_size},\"mime\":\"$mime\",\"ts\":${f.ts},\"reply_to_id\":\"$rid\",\"reply_to_name\":\"$rname\",\"reply_to_text\":\"$rtext\"}\n"
 }
 
 pub fn mime_and_kind_for_file(file_name: str) -> (str, str) {
@@ -232,8 +262,14 @@ pub fn mime_and_kind_for_file(file_name: str) -> (str, str) {
     if lower.ends_with(".mp3") { return ("audio/mpeg", "audio") }
     if lower.ends_with(".ogg") || lower.ends_with(".opus") { return ("audio/ogg", "audio") }
     if lower.ends_with(".m4a") { return ("audio/mp4", "audio") }
+    if lower.ends_with(".flac") { return ("audio/flac", "audio") }
+    if lower.ends_with(".aac") { return ("audio/aac", "audio") }
+    if lower.ends_with(".apk") { return ("application/vnd.android.package-archive", "file") }
+    if lower.ends_with(".zip") { return ("application/zip", "file") }
     if lower.ends_with(".pdf") { return ("application/pdf", "file") }
     if lower.ends_with(".txt") || lower.ends_with(".md") { return ("text/plain; charset=utf-8", "file") }
+    if lower.ends_with(".json") { return ("application/json", "file") }
+    if lower.ends_with(".csv") { return ("text/csv", "file") }
     ("application/octet-stream", "file")
 }
 
@@ -277,7 +313,10 @@ pub fn encode_msg_wire(m: ChatMessage) -> str {
     let to = json_escape(m.to_id)
     let kind = json_escape(if m.kind.is_empty() { "text" } else { m.kind.clone() })
     let text = json_escape(m.text)
-    "{\"type\":\"msg\",\"id\":\"$id\",\"from_id\":\"$fid\",\"from_name\":\"$fname\",\"to\":\"$to\",\"kind\":\"$kind\",\"text\":\"$text\",\"ts\":${m.ts}}\n"
+    let rid = json_escape(m.reply_to_id)
+    let rname = json_escape(m.reply_to_name)
+    let rtext = json_escape(m.reply_to_text)
+    "{\"type\":\"msg\",\"id\":\"$id\",\"from_id\":\"$fid\",\"from_name\":\"$fname\",\"to\":\"$to\",\"kind\":\"$kind\",\"text\":\"$text\",\"ts\":${m.ts},\"reply_to_id\":\"$rid\",\"reply_to_name\":\"$rname\",\"reply_to_text\":\"$rtext\"}\n"
 }
 
 pub fn encode_msg_record(m: ChatMessage) -> str {
@@ -290,15 +329,25 @@ pub fn encode_msg_record(m: ChatMessage) -> str {
     let fnm = json_escape(m.file_name)
     let snm = json_escape(m.stored_name)
     let mime = json_escape(m.mime)
+    let rid = json_escape(m.reply_to_id)
+    let rname = json_escape(m.reply_to_name)
+    let rtext = json_escape(m.reply_to_text)
     let out_b = if m.outgoing { "true" } else { "false" }
     let ack_b = if m.acked { "true" } else { "false" }
-    "{\"seq\":${m.seq},\"id\":\"$id\",\"from_id\":\"$fid\",\"from_name\":\"$fname\",\"to\":\"$to\",\"kind\":\"$kind\",\"text\":\"$text\",\"file_name\":\"$fnm\",\"stored_name\":\"$snm\",\"file_size\":${m.file_size},\"mime\":\"$mime\",\"ts\":${m.ts},\"outgoing\":$out_b,\"acked\":$ack_b}"
+    let seen_b = if m.seen { "true" } else { "false" }
+    "{\"seq\":${m.seq},\"id\":\"$id\",\"from_id\":\"$fid\",\"from_name\":\"$fname\",\"to\":\"$to\",\"kind\":\"$kind\",\"text\":\"$text\",\"file_name\":\"$fnm\",\"stored_name\":\"$snm\",\"file_size\":${m.file_size},\"mime\":\"$mime\",\"ts\":${m.ts},\"outgoing\":$out_b,\"acked\":$ack_b,\"seen\":$seen_b,\"reply_to_id\":\"$rid\",\"reply_to_name\":\"$rname\",\"reply_to_text\":\"$rtext\"}"
 }
 
 pub fn encode_ack(a: AckPacket) -> str {
     let mid = json_escape(a.msg_id)
     let fid = json_escape(a.from_id)
     "{\"type\":\"ack\",\"msg_id\":\"$mid\",\"from_id\":\"$fid\"}\n"
+}
+
+pub fn encode_seen(s: SeenPacket) -> str {
+    let mid = json_escape(s.msg_id)
+    let fid = json_escape(s.from_id)
+    "{\"type\":\"seen\",\"msg_id\":\"$mid\",\"from_id\":\"$fid\"}\n"
 }
 
 pub fn decode_wire_packet(line: str) -> WirePacket fails { LanError } {
@@ -352,6 +401,10 @@ pub fn decode_wire_packet(line: str) -> WirePacket fails { LanError } {
                 ts: json_i64_field(val, "ts"),
                 outgoing: false,
                 acked: false,
+                seen: false,
+                reply_to_id: json_str_field(val, "reply_to_id"),
+                reply_to_name: json_str_field(val, "reply_to_name"),
+                reply_to_text: clip_utf8(json_str_field(val, "reply_to_text"), 140),
             },
         }
     }
@@ -363,6 +416,19 @@ pub fn decode_wire_packet(line: str) -> WirePacket fails { LanError } {
         }
         return .Ack {
             pkt: AckPacket {
+                msg_id: move mid,
+                from_id: move fid,
+            },
+        }
+    }
+    if typ == "seen" {
+        let mid = json_str_field(val, "msg_id")
+        let fid = json_str_field(val, "from_id")
+        if mid.is_empty() {
+            fail make_err("incomplete seen packet")
+        }
+        return .Seen {
+            pkt: SeenPacket {
                 msg_id: move mid,
                 from_id: move fid,
             },
@@ -392,6 +458,9 @@ pub fn decode_wire_packet(line: str) -> WirePacket fails { LanError } {
                 file_size: sz_i.to_u64(),
                 mime: if m_raw.is_empty() { guess_mime } else { m_raw },
                 ts: json_i64_field(val, "ts"),
+                reply_to_id: json_str_field(val, "reply_to_id"),
+                reply_to_name: json_str_field(val, "reply_to_name"),
+                reply_to_text: clip_utf8(json_str_field(val, "reply_to_text"), 140),
             },
         }
     }
@@ -422,6 +491,7 @@ pub fn decode_msg_record(line: str) -> ChatMessage fails { LanError } {
     }
     let out_b = if val.get_view("outgoing") is .Some(v) { v.as_bool() ?? false } else { false }
     let ack_b = if val.get_view("acked") is .Some(v) { v.as_bool() ?? false } else { false }
+    let seen_b = if val.get_view("seen") is .Some(v) { v.as_bool() ?? false } else { false }
     let seq_i = json_i64_field(val, "seq")
     let sz_i = json_i64_field(val, "file_size")
     let k_raw = json_str_field(val, "kind")
@@ -440,6 +510,10 @@ pub fn decode_msg_record(line: str) -> ChatMessage fails { LanError } {
         ts: json_i64_field(val, "ts"),
         outgoing: out_b,
         acked: ack_b,
+        seen: seen_b,
+        reply_to_id: json_str_field(val, "reply_to_id"),
+        reply_to_name: json_str_field(val, "reply_to_name"),
+        reply_to_text: json_str_field(val, "reply_to_text"),
     }
 }
 

@@ -39,7 +39,7 @@ Options:
     let _ = try std.sys.Stdio.write_out(txt)
 }
 
-priv fn http_client_req(http_port: u16, method: str, path: str, body: str) -> str needs { std.sys.Clock, std.sys.Net } fails { LanError } {
+priv fn http_client_req(http_port: u16, method: str, path: str, body: str) -> str needs { std.sys.Net } fails { LanError } {
     let ip = ipv4_from_octets(127, 0, 0, 1)
     let addr = std.sys.SocketAddr.V4 { ip: ip, port: http_port }
     let timeout = std.os.Timespec { sec: 2, nsec: 0 }

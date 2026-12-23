@@ -2,7 +2,7 @@ package dev.lanmsg
 
 import android.Manifest
 import android.app.Activity
-import android.app.AlertDialog
+import android.app.Dialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -15,6 +15,7 @@ import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
 import android.media.AudioFormat
 import android.media.AudioRecord
@@ -28,12 +29,17 @@ import android.os.Looper
 import android.provider.OpenableColumns
 import android.text.Editable
 import android.text.InputType
+import android.text.SpannableString
+import android.text.Spanned
 import android.text.TextWatcher
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
 import android.util.LruCache
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
+import android.view.Window
 import android.view.WindowInsets
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
@@ -42,7 +48,9 @@ import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.MediaController
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import android.widget.VideoView
@@ -112,6 +120,7 @@ class MainActivity : Activity() {
     private var chatCallEnd: Button? = null
     private var chatCallSpeaker: ImageButton? = null
     private var chatHeaderAvatarBox: FrameLayout? = null
+    private var chatHeaderTitle: TextView? = null
     private var chatHeaderSubtitle: TextView? = null
     private var chatScroll: ScrollView? = null
     private var chatMsgsBox: LinearLayout? = null
@@ -121,8 +130,17 @@ class MainActivity : Activity() {
     private var chatAttachBar: LinearLayout? = null
     private var chatAttachThumb: ImageView? = null
     private var chatAttachLabel: TextView? = null
+    private var chatReplyBar: LinearLayout? = null
+    private var chatReplyTitle: TextView? = null
+    private var chatReplyText: TextView? = null
+    private var replyToId: String = ""
+    private var replyToName: String = ""
+    private var replyToText: String = ""
     private var pendingAttachPath: String? = null
     private var activeVideoView: VideoView? = null
+    private var activeDialog: Dialog? = null
+    private var isForeground: Boolean = true
+    private var myDeviceName: String = Build.MODEL ?: "Android"
     private var msgsDirty = false
     private var recStartedMs = 0L
     private var recTimerLabel: TextView? = null
@@ -148,7 +166,29 @@ class MainActivity : Activity() {
     private var recordThread: Thread? = null
     private var player: MediaPlayer? = null
     private var playingKey: String? = null
-    private var playingBtn: Button? = null
+    private var playingBtn: ImageButton? = null
+    private var playingSeek: SeekBar? = null
+    private var playingTimeLbl: TextView? = null
+    private var playingDefaultLabel: String = "0:00"
+    private val progressTicker = object : Runnable {
+        override fun run() {
+            val mp = player
+            val sk = playingSeek
+            val tl = playingTimeLbl
+            if (mp != null && playingKey != null) {
+                runCatching {
+                    if (mp.isPlaying) {
+                        val pos = mp.currentPosition
+                        val dur = mp.duration.coerceAtLeast(1)
+                        sk?.max = dur
+                        sk?.progress = pos
+                        tl?.text = "${formatDurationMs(pos.toLong())} / ${formatDurationMs(dur.toLong())}"
+                    }
+                }
+                ui.postDelayed(this, 250)
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -259,6 +299,7 @@ class MainActivity : Activity() {
         activeVideoView = null
         msgsDirty = false
         selectedPeerId = null
+        LanmsgService.activeChatPeer = null
         clearChatRefs()
         lastPeersSig = ""
         mountPeerListScreen()
@@ -272,6 +313,7 @@ class MainActivity : Activity() {
         chatCallEnd = null
         chatCallSpeaker = null
         chatHeaderAvatarBox = null
+        chatHeaderTitle = null
         chatHeaderSubtitle = null
         chatScroll = null
         chatMsgsBox = null
@@ -281,13 +323,38 @@ class MainActivity : Activity() {
         chatAttachBar = null
         chatAttachThumb = null
         chatAttachLabel = null
+        chatReplyBar = null
+        chatReplyTitle = null
+        chatReplyText = null
+        replyToId = ""
+        replyToName = ""
+        replyToText = ""
         recTimerLabel = null
         pendingAttachPath = null
+    }
+
+    override fun onResume() {
+        super.onResume()
+        isForeground = true
+        LanmsgService.activeChatPeer = selectedPeerId
+    }
+
+    override fun onPause() {
+        isForeground = false
+        LanmsgService.activeChatPeer = null
+        runCatching { activeVideoView?.pause() }
+        if (player?.isPlaying == true) {
+            stopPlayback()
+        }
+        super.onPause()
     }
 
     override fun onDestroy() {
         polling = false
         recording.set(false)
+        LanmsgService.activeChatPeer = null
+        activeDialog?.dismiss()
+        activeDialog = null
         stopPlayback()
         unregisterBackForChat()
         bgExec.shutdownNow()
@@ -309,13 +376,20 @@ class MainActivity : Activity() {
         if (!polling) return
         bgExec.execute {
             try {
+                val statusObj = JSONObject(httpGet("/api/status"))
                 val peers = JSONObject(httpGet("/api/peers")).optJSONArray("peers") ?: JSONArray()
                 val msgs = JSONObject(httpGet("/api/messages")).optJSONArray("messages") ?: JSONArray()
                 val call = JSONObject(httpGet("/api/call/status"))
+                val myName = statusObj.optString("name", myDeviceName)
                 val msig = buildMsgsSig(selectedPeerId, msgs)
                 val psig = buildPeersSig(peers, msgs)
                 val phase = call.optString("phase", "idle")
+                val curPeer = selectedPeerId
+                if (curPeer != null && isForeground && hasUnseenIncoming(curPeer, msgs)) {
+                    runCatching { httpPost("/api/seen", JSONObject().put("to", curPeer)) }
+                }
                 ui.post {
+                    if (myName.isNotEmpty()) myDeviceName = myName
                     peersJson = peers
                     msgsJson = msgs
                     callJson = call
@@ -366,9 +440,393 @@ class MainActivity : Activity() {
         val sb = StringBuilder(peerId ?: "").append('|')
         for (i in 0 until msgs.length()) {
             val m = msgs.getJSONObject(i)
-            sb.append(m.optLong("seq")).append(':').append(if (m.optBoolean("acked")) '1' else '0').append(',')
+            sb.append(m.optLong("seq")).append(':')
+                .append(if (m.optBoolean("acked")) '1' else '0')
+                .append(if (m.optBoolean("seen")) '1' else '0')
+                .append(',')
         }
         return sb.toString()
+    }
+
+    private fun hasUnseenIncoming(peerId: String, msgs: JSONArray): Boolean {
+        for (i in 0 until msgs.length()) {
+            val m = msgs.getJSONObject(i)
+            if (m.optBoolean("outgoing", false) || m.optBoolean("seen", false)) continue
+            val to = m.optString("to", "all")
+            val fromId = m.optString("from_id", "")
+            val inThread = if (peerId == "all") to == "all" else (to != "all" && (to == peerId || fromId == peerId))
+            if (inThread) return true
+        }
+        return false
+    }
+
+    private fun formatDurationMs(ms: Long): String {
+        val secs = (ms / 1000L).coerceAtLeast(0L)
+        return String.format(Locale.getDefault(), "%d:%02d", secs / 60L, secs % 60L)
+    }
+
+    private fun isVoiceNote(kind: String, fileName: String): Boolean =
+        kind == "audio" && fileName.startsWith("voice-") && fileName.endsWith(".wav")
+
+    private fun peerDisplayName(peerId: String, fallback: String): String {
+        val p = findPeerObj(peerId)
+        val n = p?.optString("name", "") ?: ""
+        return if (n.isNotEmpty()) n else fallback
+    }
+
+    private fun buildReceiptText(ts: String, outgoing: Boolean, acked: Boolean, seen: Boolean, prefix: String = ""): CharSequence {
+        val base = if (prefix.isNotEmpty()) "$prefix  $ts" else ts
+        if (!outgoing) return base
+        val suffix = when {
+            seen -> " ✓✓"
+            acked -> " ✓✓"
+            else -> " ·"
+        }
+        val full = "$base$suffix"
+        val sp = SpannableString(full)
+        val start = base.length
+        val colorHex = when {
+            seen -> "#8EE3FF"
+            acked -> "#A9A1BA"
+            else -> "#B7B0C7"
+        }
+        sp.setSpan(ForegroundColorSpan(Color.parseColor(colorHex)), start, full.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        if (seen) {
+            sp.setSpan(StyleSpan(Typeface.BOLD), start, full.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        return sp
+    }
+
+    private fun applyDialogInsets(v: View) {
+        v.setOnApplyWindowInsetsListener { view, insets ->
+            if (Build.VERSION.SDK_INT >= 30) {
+                val sys = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                view.setPadding(sys.left, sys.top, sys.right, sys.bottom)
+            } else {
+                @Suppress("DEPRECATION")
+                view.setPadding(
+                    insets.systemWindowInsetLeft,
+                    insets.systemWindowInsetTop,
+                    insets.systemWindowInsetRight,
+                    insets.systemWindowInsetBottom,
+                )
+            }
+            insets
+        }
+    }
+
+    private fun openRenameDialog(targetPeerId: String?, currentName: String, subtitle: String) {
+        activeDialog?.dismiss()
+        val dlg = Dialog(this)
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dlg.window?.setBackgroundDrawable(roundedBg(cContainerLow, 22f, cOutline))
+        val dlgBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg(cContainerLow, 22f, cOutline)
+            setPadding(dp(20), dp(18), dp(20), dp(16))
+            minimumWidth = dp(300)
+        }
+        dlgBox.addView(TextView(this).apply {
+            text = if (targetPeerId == null) "Rename this device" else "Set nickname"
+            textSize = 17f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(cOnSurface))
+        })
+        dlgBox.addView(TextView(this).apply {
+            text = subtitle
+            textSize = 12.5f
+            setTextColor(Color.parseColor(cOnVariant))
+            setPadding(0, dp(4), 0, dp(12))
+        })
+        val input = EditText(this).apply {
+            setText(currentName)
+            setSelection(currentName.length)
+            hint = "Device name"
+            setTextColor(Color.parseColor(cOnSurface))
+            setHintTextColor(Color.parseColor(cOnVariant))
+            background = roundedBg(cContainer, 14f, cOutline)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            minimumHeight = dp(48)
+            isSingleLine = true
+        }
+        dlgBox.addView(input)
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            setPadding(0, dp(16), 0, 0)
+        }
+        if (targetPeerId != null) {
+            btnRow.addView(flatButton("Reset", cContainerHigh, cOnSurface, 16f, "Reset nickname", 68, 48) {
+                bgExec.execute {
+                    val ok = runCatching {
+                        !httpPost("/api/peer/alias", JSONObject().put("id", targetPeerId).put("alias", "")).contains("\"error\"")
+                    }.getOrDefault(false)
+                    ui.post {
+                        if (ok) {
+                            lastPeersSig = ""
+                            lastMsgsSig = ""
+                            Toast.makeText(this, "Nickname reset", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(this, "Could not reset nickname", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+                dlg.dismiss()
+            })
+            btnRow.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
+        }
+        btnRow.addView(flatButton("Cancel", cContainerHigh, cOnSurface, 16f, "Cancel rename", 72, 48) { dlg.dismiss() })
+        btnRow.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(dp(8), 1) })
+        btnRow.addView(flatButton("Save", cPrimary, cOnPrimary, 16f, "Save name", 72, 48) {
+            val nm = input.text.toString().trim()
+            if (nm.isEmpty()) {
+                Toast.makeText(this, "Name cannot be empty", Toast.LENGTH_SHORT).show()
+                return@flatButton
+            }
+            bgExec.execute {
+                val ok = runCatching {
+                    val r = if (targetPeerId == null) {
+                        httpPost("/api/name", JSONObject().put("name", nm))
+                    } else {
+                        httpPost("/api/peer/alias", JSONObject().put("id", targetPeerId).put("alias", nm))
+                    }
+                    !r.contains("\"error\"")
+                }.getOrDefault(false)
+                ui.post {
+                    if (ok) {
+                        if (targetPeerId == null) {
+                            myDeviceName = nm
+                            Toast.makeText(this, "Renamed to $nm", Toast.LENGTH_SHORT).show()
+                        } else {
+                            selectedPeerName = nm
+                            chatHeaderTitle?.text = nm
+                            lastPeersSig = ""
+                            lastMsgsSig = ""
+                            Toast.makeText(this, "Saved nickname", Toast.LENGTH_SHORT).show()
+                        }
+                        dlg.dismiss()
+                    } else {
+                        Toast.makeText(this, "Could not rename device", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        })
+        dlgBox.addView(btnRow)
+        dlg.setContentView(dlgBox)
+        dlg.setOnDismissListener { if (activeDialog === dlg) activeDialog = null }
+        activeDialog = dlg
+        dlg.show()
+    }
+
+    private fun startReplyTo(m: JSONObject) {
+        val kind = m.optString("kind", "text")
+        val fn = m.optString("file_name", "file")
+        val outgoing = m.optBoolean("outgoing", false)
+        replyToId = m.optString("id", "")
+        replyToName = if (outgoing) "You" else peerDisplayName(m.optString("from_id", ""), m.optString("from_name", "Peer"))
+        replyToText = when (kind) {
+            "image" -> "Image: $fn"
+            "video" -> "Video: $fn"
+            "audio" -> if (isVoiceNote(kind, fn)) "Voice note" else fn
+            "file" -> fn
+            else -> m.optString("text", "")
+        }.take(120)
+        chatReplyTitle?.text = "Replying to $replyToName"
+        chatReplyText?.text = replyToText
+        chatReplyBar?.visibility = if (replyToId.isNotEmpty()) View.VISIBLE else View.GONE
+        chatInput?.requestFocus()
+    }
+
+    private fun clearReply() {
+        replyToId = ""
+        replyToName = ""
+        replyToText = ""
+        chatReplyBar?.visibility = View.GONE
+    }
+
+    private fun showImageViewer(stored: String, fileName: String, mime: String) {
+        activeDialog?.dismiss()
+        val dlg = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#0D0C10"))
+        }
+        applyDialogInsets(wrap)
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor(cContainerLow))
+            setPadding(dp(4), dp(8), dp(8), dp(8))
+        }
+        bar.addView(iconButton(R.drawable.ic_close, cContainerLow, cOnSurface, "Close image viewer", 48) {
+            dlg.dismiss()
+        })
+        bar.addView(TextView(this).apply {
+            text = fileName
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(cOnSurface))
+            maxLines = 1
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(8) }
+        })
+        bar.addView(iconButton(R.drawable.ic_open_in_new, cContainerHigh, cOnSurface, "Open in default app", 48) {
+            LanmsgFileProvider.openInApp(this, stored, fileName, mime)
+        })
+        wrap.addView(bar)
+        val img = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+        }
+        val statusLbl = TextView(this).apply {
+            text = "Loading image..."
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor(cOnVariant))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+        val f = File(File(filesDir, "lanmsg/files"), stored)
+        bgExec.execute {
+            val bmp = runCatching {
+                if (f.exists()) {
+                    decodeDownsampledFile(f.absolutePath, resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels)
+                } else {
+                    val bytes = URL("$baseUrl/api/files/${Uri.encode(stored)}").readBytes()
+                    decodeDownsampled(bytes, resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels)
+                }
+            }.getOrNull()
+            ui.post {
+                if (bmp != null) {
+                    statusLbl.visibility = View.GONE
+                    img.visibility = View.VISIBLE
+                    img.setImageBitmap(bmp)
+                } else {
+                    statusLbl.text = "Could not load image preview. Tap Open to view."
+                }
+            }
+        }
+        img.visibility = View.GONE
+        wrap.addView(statusLbl)
+        wrap.addView(img)
+        dlg.setContentView(wrap)
+        dlg.setOnDismissListener { if (activeDialog === dlg) activeDialog = null }
+        activeDialog = dlg
+        dlg.show()
+    }
+
+    private fun showVideoViewer(stored: String, fileName: String, mime: String) {
+        activeDialog?.dismiss()
+        stopPlayback()
+        val dlg = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#0D0C10"))
+        }
+        applyDialogInsets(wrap)
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor(cContainerLow))
+            setPadding(dp(4), dp(8), dp(8), dp(8))
+        }
+        bar.addView(iconButton(R.drawable.ic_close, cContainerLow, cOnSurface, "Close video viewer", 48) {
+            dlg.dismiss()
+        })
+        bar.addView(TextView(this).apply {
+            text = fileName
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(cOnSurface))
+            maxLines = 1
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(8) }
+        })
+        bar.addView(iconButton(R.drawable.ic_open_in_new, cContainerHigh, cOnSurface, "Open in default app", 48) {
+            LanmsgFileProvider.openInApp(this, stored, fileName, mime)
+        })
+        wrap.addView(bar)
+        val stage = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+        val uri = LanmsgFileProvider.uriFor(stored)
+        val vv = VideoView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER)
+            val mc = MediaController(this@MainActivity)
+            mc.setAnchorView(stage)
+            setMediaController(mc)
+            setVideoURI(uri)
+            setOnPreparedListener { start() }
+            setOnErrorListener { _, _, _ ->
+                Toast.makeText(this@MainActivity, "Could not play in-chat. Tap Open.", Toast.LENGTH_SHORT).show()
+                true
+            }
+        }
+        activeVideoView = vv
+        stage.addView(vv)
+        wrap.addView(stage)
+        dlg.setContentView(wrap)
+        dlg.setOnDismissListener {
+            runCatching { vv.stopPlayback() }
+            if (activeVideoView === vv) activeVideoView = null
+            if (activeDialog === dlg) activeDialog = null
+        }
+        activeDialog = dlg
+        dlg.show()
+    }
+
+    private fun showDarkActionSheet(title: String, items: List<Pair<String, () -> Unit>>) {
+        activeDialog?.dismiss()
+        val dlg = Dialog(this)
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dlg.window?.setBackgroundDrawable(roundedBg(cContainerLow, 22f, cOutline))
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg(cContainerLow, 22f, cOutline)
+            setPadding(dp(12), dp(14), dp(12), dp(12))
+            minimumWidth = dp(280)
+        }
+        box.addView(TextView(this).apply {
+            text = title
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(cOnVariant))
+            setPadding(dp(12), dp(2), dp(12), dp(10))
+        })
+        items.forEach { (label, action) ->
+            box.addView(flatButton(label, cContainer, cOnSurface, 14f, label, 240, 48) {
+                dlg.dismiss()
+                action()
+            }.apply {
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                setPadding(dp(16), 0, dp(16), 0)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    dp(48),
+                ).apply { bottomMargin = dp(6) }
+            })
+        }
+        dlg.setContentView(box)
+        dlg.setOnDismissListener { if (activeDialog === dlg) activeDialog = null }
+        activeDialog = dlg
+        dlg.show()
+    }
+
+    private fun showMessageActions(m: JSONObject) {
+        val kind = m.optString("kind", "text")
+        val stored = m.optString("stored_name", "")
+        val fileName = m.optString("file_name", "file")
+        val mime = m.optString("mime", "")
+        val actions = mutableListOf<Pair<String, () -> Unit>>("Reply" to { startReplyTo(m) })
+        if (kind == "text") {
+            actions.add("Copy text" to { copyText("message", m.optString("text", "")) })
+        } else {
+            actions.add("Copy filename" to { copyText("filename", fileName) })
+            if (stored.isNotEmpty()) {
+                actions.add("Open in default app" to { LanmsgFileProvider.openInApp(this, stored, fileName, mime) })
+            }
+        }
+        showDarkActionSheet("Message options", actions)
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
@@ -486,7 +944,7 @@ class MainActivity : Activity() {
                 val txt = when (m.optString("kind", "text")) {
                     "image" -> "Image"
                     "video" -> "Video"
-                    "audio" -> "Voice note"
+                    "audio" -> if (isVoiceNote("audio", m.optString("file_name", ""))) "Voice note" else m.optString("file_name", "Audio")
                     "file" -> m.optString("file_name", "File")
                     else -> m.optString("text", "")
                 }
@@ -523,6 +981,9 @@ class MainActivity : Activity() {
             setTextColor(Color.parseColor(cOnVariant))
         })
         header.addView(titleCol)
+        header.addView(iconButton(R.drawable.ic_edit, cContainerLow, cOnSurface, "Rename this device", 48) {
+            openRenameDialog(null, myDeviceName, "Other devices on Wi-Fi see this name.")
+        })
         root.addView(header)
 
         // Filter chips (all 48dp minimum touch targets).
@@ -816,6 +1277,7 @@ class MainActivity : Activity() {
 
     private fun mountChatScaffold() {
         val peerId = selectedPeerId ?: return mountPeerListScreen()
+        LanmsgService.activeChatPeer = peerId
         registerBackForChat()
         root.removeAllViews()
 
@@ -837,13 +1299,14 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        hdrCol.addView(TextView(this).apply {
+        chatHeaderTitle = TextView(this).apply {
             text = selectedPeerName
             textSize = 16.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor(cOnSurface))
             maxLines = 1
-        })
+        }
+        hdrCol.addView(chatHeaderTitle)
         chatHeaderSubtitle = TextView(this).apply {
             textSize = 11f
             setTextColor(Color.parseColor(cOnVariant))
@@ -853,6 +1316,11 @@ class MainActivity : Activity() {
         header.addView(hdrCol)
         updateChatHeaderPresence()
         if (peerId != "all") {
+            header.addView(iconButton(R.drawable.ic_edit, cContainerLow, cOnSurface, "Rename $selectedPeerName", 48) {
+                val orig = findPeerObj(peerId)?.optString("original_name", selectedPeerName) ?: selectedPeerName
+                openRenameDialog(peerId, selectedPeerName, "Original device name: $orig")
+            })
+            header.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(dp(4), 1) })
             header.addView(iconButton(R.drawable.ic_call, cAccept, "#E8FFF3", "Start voice call with $selectedPeerName", 48) {
                 bgExec.execute {
                     val ok = runCatching {
@@ -947,7 +1415,42 @@ class MainActivity : Activity() {
         })
         root.addView(chatAttachBar)
 
-        // Spacious icon pill composer: + | EditText | Paste | Timer | (Mic OR Send).
+        // Reply preview bar above composer.
+        chatReplyBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor("#1C1923"))
+            setPadding(dp(12), dp(6), dp(6), dp(6))
+            visibility = View.GONE
+        }
+        chatReplyBar!!.addView(View(this).apply {
+            setBackgroundColor(Color.parseColor(cPrimary))
+            layoutParams = LinearLayout.LayoutParams(dp(3), dp(34)).apply { rightMargin = dp(10) }
+        })
+        val rCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        chatReplyTitle = TextView(this).apply {
+            textSize = 11.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(cPrimary))
+            maxLines = 1
+        }
+        chatReplyText = TextView(this).apply {
+            textSize = 12f
+            setTextColor(Color.parseColor(cOnVariant))
+            maxLines = 1
+        }
+        rCol.addView(chatReplyTitle)
+        rCol.addView(chatReplyText)
+        chatReplyBar!!.addView(rCol)
+        chatReplyBar!!.addView(iconButton(R.drawable.ic_close, "#1C1923", cOnVariant, "Cancel reply", 48) {
+            clearReply()
+        })
+        root.addView(chatReplyBar)
+
+        // Spacious icon pill composer (NO emoji button on Android; phone keyboard has emojis).
         val composerWrap = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -982,14 +1485,24 @@ class MainActivity : Activity() {
         val doSend: () -> Unit = {
             val txt = input.text.toString().trim()
             if (txt.isNotEmpty()) {
+                val rid = replyToId
+                val rname = replyToName
+                val rtext = replyToText
                 bgExec.execute {
                     val ok = runCatching {
-                        val r = httpPost("/api/send", JSONObject().put("to", peerId).put("text", txt))
+                        val payload = JSONObject()
+                            .put("to", peerId)
+                            .put("text", txt)
+                            .put("reply_to_id", rid)
+                            .put("reply_to_name", rname)
+                            .put("reply_to_text", rtext)
+                        val r = httpPost("/api/send", payload)
                         !r.contains("\"error\"")
                     }.getOrDefault(false)
                     ui.post {
                         if (ok) {
                             input.setText("")
+                            clearReply()
                             lastMsgsSig = ""
                             forceScrollBottom = true
                         } else {
@@ -1038,8 +1551,11 @@ class MainActivity : Activity() {
             override fun afterTextChanged(s: Editable?) {}
         })
 
-        pill.addView(iconButton(R.drawable.ic_add, cContainer, cPrimary, "Attach image, video, audio, or file", 48) {
-            openNativeFilePicker()
+        pill.addView(iconButton(R.drawable.ic_add, cContainer, cPrimary, "Attach or paste", 48) {
+            showDarkActionSheet("Attach", listOf(
+                "Attach image, video, audio, or file" to { openNativeFilePicker() },
+                "Paste from clipboard" to { pasteFromClipboard(peerId, input) },
+            ))
         })
         pill.addView(input)
         pill.addView(recTimerLabel)
@@ -1141,13 +1657,23 @@ class MainActivity : Activity() {
     }
 
     private fun sendFileChecked(peerId: String, path: String) {
+        val rid = replyToId
+        val rname = replyToName
+        val rtext = replyToText
         bgExec.execute {
             val ok = runCatching {
-                val r = httpPost("/api/send-file", JSONObject().put("to", peerId).put("path", path))
+                val payload = JSONObject()
+                    .put("to", peerId)
+                    .put("path", path)
+                    .put("reply_to_id", rid)
+                    .put("reply_to_name", rname)
+                    .put("reply_to_text", rtext)
+                val r = httpPost("/api/send-file", payload)
                 !r.contains("\"error\"")
             }.getOrDefault(false)
             ui.post {
                 if (ok) {
+                    clearReply()
                     lastMsgsSig = ""
                     forceScrollBottom = true
                     Toast.makeText(this, "Sent file", Toast.LENGTH_SHORT).show()
@@ -1243,9 +1769,17 @@ class MainActivity : Activity() {
         val kind = m.optString("kind", "text")
         val stored = m.optString("stored_name", "")
         val fileName = m.optString("file_name", "file")
+        val mime = m.optString("mime", "")
         val ts = formatTime(m.optLong("ts", 0L))
-        val ack = if (outgoing) (if (m.optBoolean("acked", false)) " ✓" else " ·") else ""
-        val maxBubbleW = (resources.displayMetrics.widthPixels * 0.78f).toInt()
+        val acked = m.optBoolean("acked", false)
+        val seen = m.optBoolean("seen", false)
+        val isVn = isVoiceNote(kind, fileName)
+        val availW = resources.displayMetrics.widthPixels - dp(24)
+        val maxBubbleW = if (outgoing) {
+            (availW - dp(56)).coerceAtMost((resources.displayMetrics.widthPixels * 0.78f).toInt())
+        } else {
+            (availW - dp(90)).coerceAtMost((resources.displayMetrics.widthPixels * 0.74f).toInt())
+        }.coerceAtLeast(dp(180))
 
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1258,7 +1792,7 @@ class MainActivity : Activity() {
 
         if (!outgoing) {
             if (!sameNext) {
-                val senderName = m.optString("from_name", m.optString("from_id", "D"))
+                val senderName = peerDisplayName(m.optString("from_id", ""), m.optString("from_name", m.optString("from_id", "D")))
                 row.addView(avatarView(senderName, 28, false, false).apply {
                     layoutParams = LinearLayout.LayoutParams(dp(28), dp(28)).apply {
                         gravity = Gravity.BOTTOM
@@ -1273,9 +1807,9 @@ class MainActivity : Activity() {
         }
 
         val bg = when (kind) {
-            "file" -> roundedBg(cFileContainer, 18f)
-            "audio" -> roundedBg(cPrimaryContainer, 22f)
-            "image" -> roundedBg(cContainer, 16f)
+            "file" -> if (outgoing) bubbleBg(cFileContainer, 18f, 18f, 3f, 18f) else bubbleBg("#2B2131", 18f, 18f, 18f, 3f)
+            "audio" -> if (outgoing) bubbleBg(cPrimaryContainer, 20f, 20f, 3f, 20f) else bubbleBg(cContainer, 20f, 20f, 20f, 3f)
+            "image", "video" -> roundedBg(cContainer, 16f)
             else -> if (outgoing) {
                 when {
                     samePrev && !sameNext -> bubbleBg(cPrimaryContainer, 18f, 4f, 3f, 18f)
@@ -1294,31 +1828,78 @@ class MainActivity : Activity() {
         val bubble = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = maskedRipple(bg)
-            val pad = if (kind == "image") dp(4) else dp(12)
-            val padV = if (kind == "image") dp(4) else dp(8)
+            val pad = if (kind == "image" || kind == "video") dp(4) else dp(12)
+            val padV = if (kind == "image" || kind == "video") dp(4) else dp(8)
             setPadding(pad, padV, pad, padV)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             )
+            setOnLongClickListener { showMessageActions(m); true }
         }
 
         if (!outgoing && isRoom && !samePrev) {
             bubble.addView(TextView(this).apply {
-                text = m.optString("from_name", m.optString("from_id", "Peer"))
+                text = peerDisplayName(m.optString("from_id", ""), m.optString("from_name", m.optString("from_id", "Peer")))
                 textSize = 11.5f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(Color.parseColor(cPrimary))
-                setPadding(if (kind == "image") dp(6) else 0, 0, 0, dp(2))
+                setPadding(if (kind == "image" || kind == "video") dp(6) else 0, 0, 0, dp(2))
             })
+        }
+
+        val rToId = m.optString("reply_to_id", "")
+        if (rToId.isNotEmpty()) {
+            val baseFill = roundedBg("#26BFA6F2", 8f)
+            val accentStrip = GradientDrawable().apply {
+                setColor(Color.parseColor(cPrimary))
+                cornerRadii = floatArrayOf(dp(8).toFloat(), dp(8).toFloat(), 0f, 0f, 0f, 0f, dp(8).toFloat(), dp(8).toFloat())
+            }
+            val quoteBg = LayerDrawable(arrayOf(baseFill, accentStrip)).apply {
+                setLayerWidth(1, dp(3))
+                setLayerGravity(1, Gravity.START)
+            }
+            val qCard = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                background = quoteBg
+                setPadding(dp(10), dp(5), dp(10), dp(5))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    bottomMargin = dp(4)
+                    if (kind == "image" || kind == "video") {
+                        leftMargin = dp(4)
+                        rightMargin = dp(4)
+                    }
+                }
+            }
+            val qCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            qCol.addView(TextView(this).apply {
+                text = m.optString("reply_to_name", "Message")
+                textSize = 11f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.parseColor("#D6C4FB"))
+            })
+            qCol.addView(TextView(this).apply {
+                text = m.optString("reply_to_text", "")
+                textSize = 11.5f
+                maxLines = 1
+                maxWidth = maxBubbleW - dp(48)
+                setTextColor(Color.parseColor("#CBC4D8"))
+            })
+            qCard.addView(qCol)
+            bubble.addView(qCard)
         }
 
         val fileUrl = "$baseUrl/api/files/${Uri.encode(stored)}"
         when (kind) {
             "image" -> {
+                val imgW = (maxBubbleW - dp(8)).coerceIn(dp(160), dp(236))
+                val imgH = (imgW * 176) / 236
                 val img = ImageView(this).apply {
                     contentDescription = "Image: $fileName"
-                    layoutParams = LinearLayout.LayoutParams(dp(236), dp(176))
+                    layoutParams = LinearLayout.LayoutParams(imgW, imgH)
                     scaleType = ImageView.ScaleType.CENTER_CROP
                 }
                 roundViewCorners(img, 14f)
@@ -1328,8 +1909,13 @@ class MainActivity : Activity() {
                 } else {
                     bgExec.execute {
                         runCatching {
-                            val bytes = URL(fileUrl).readBytes()
-                            val bmp = decodeDownsampled(bytes, dp(236), dp(176))
+                            val localFile = File(File(filesDir, "lanmsg/files"), stored)
+                            val bmp = if (localFile.exists()) {
+                                decodeDownsampledFile(localFile.absolutePath, dp(236), dp(176))
+                            } else {
+                                val bytes = URL(fileUrl).readBytes()
+                                decodeDownsampled(bytes, dp(236), dp(176))
+                            }
                             if (bmp != null) {
                                 imgCache.put(fileUrl, bmp)
                                 ui.post { img.setImageBitmap(bmp) }
@@ -1338,92 +1924,165 @@ class MainActivity : Activity() {
                     }
                 }
                 bubble.addView(img)
-                bubble.setOnClickListener {
-                    runCatching {
-                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(fileUrl)).setDataAndType(Uri.parse(fileUrl), "image/*"))
-                    }.onFailure {
-                        Toast.makeText(this, "No image viewer available for local file", Toast.LENGTH_SHORT).show()
-                    }
-                }
-                bubble.setOnLongClickListener { copyText("filename", fileName); true }
+                bubble.setOnClickListener { showImageViewer(stored, fileName, mime) }
             }
             "video" -> {
-                val vv = VideoView(this).apply {
-                    contentDescription = "Video: $fileName"
-                    layoutParams = LinearLayout.LayoutParams(dp(240), dp(160))
-                    setVideoURI(Uri.parse(fileUrl))
-                    setOnCompletionListener { if (activeVideoView === this) activeVideoView = null }
-                    setOnClickListener {
-                        if (isPlaying) {
-                            pause()
-                            if (activeVideoView === this) activeVideoView = null
-                        } else {
-                            activeVideoView = this
-                            start()
-                        }
-                    }
+                val vCardW = (maxBubbleW - dp(8)).coerceIn(dp(180), dp(244))
+                val vCard = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = roundedBg("#1E1A26", 12f)
+                    setPadding(dp(12), dp(14), dp(12), dp(14))
+                    layoutParams = LinearLayout.LayoutParams(vCardW, ViewGroup.LayoutParams.WRAP_CONTENT)
                 }
-                roundViewCorners(vv, 12f)
-                bubble.addView(vv)
-                bubble.addView(TextView(this).apply {
-                    text = "Tap video to play/pause · ${formatBytes(m.optLong("file_size", 0))}"
-                    textSize = 11f
-                    setTextColor(Color.parseColor(cOnVariant))
-                    setPadding(0, dp(4), 0, 0)
+                vCard.addView(iconButton(R.drawable.ic_play, cPrimary, cOnPrimary, "Play video", 48) {
+                    showVideoViewer(stored, fileName, mime)
                 })
+                val vCol = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(10), 0, 0, 0)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                vCol.addView(TextView(this).apply {
+                    text = fileName
+                    textSize = 13.5f
+                    typeface = Typeface.DEFAULT_BOLD
+                    maxLines = 1
+                    setTextColor(Color.parseColor(cOnSurface))
+                })
+                vCol.addView(TextView(this).apply {
+                    text = "Video · ${formatBytes(m.optLong("file_size", 0))}"
+                    textSize = 11.5f
+                    setTextColor(Color.parseColor(cOnVariant))
+                })
+                vCard.addView(vCol)
+                vCard.addView(iconButton(R.drawable.ic_open_in_new, cContainerHigh, cOnSurface, "Open video externally", 48) {
+                    LanmsgFileProvider.openInApp(this, stored, fileName, mime)
+                })
+                bubble.addView(vCard)
+                bubble.setOnClickListener { showVideoViewer(stored, fileName, mime) }
             }
             "audio" -> {
                 val isPlayingThis = playingKey == stored
+                val sz = m.optLong("file_size", 0)
+                val estDur = if (isVn && sz > 44L) formatDurationMs(((sz - 44L) * 1000L) / 32000L) else formatBytes(sz)
+                val defLbl = if (isVn) "Voice note · $estDur" else formatBytes(sz)
                 val audioRow = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        (maxBubbleW - dp(24)).coerceAtLeast(dp(160)),
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    )
                 }
-                val btn = flatButton(
-                    if (isPlayingThis) "Stop" else "Play",
-                    "#563791",
-                    cOnPrimaryContainer,
-                    999f,
-                    "Play or stop voice note",
-                    64,
+                val seek = SeekBar(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                    progressTintList = ColorStateList.valueOf(Color.parseColor(if (outgoing) cPrimary else "#C8B8EC"))
+                    thumbTintList = ColorStateList.valueOf(Color.parseColor(if (outgoing) cPrimary else "#C8B8EC"))
+                    progressBackgroundTintList = ColorStateList.valueOf(Color.parseColor("#55FFFFFF"))
+                }
+                val tLbl = TextView(this).apply {
+                    text = defLbl
+                    textSize = 11f
+                    setTextColor(Color.parseColor(if (outgoing) "#CFC7E0" else cOnVariant))
+                    setPadding(dp(8), 0, 0, 0)
+                }
+                val btnBg = if (outgoing) "#563791" else cContainerHigh
+                val btnFg = if (outgoing) cOnPrimaryContainer else cOnSurface
+                val btn = iconButton(
+                    if (isPlayingThis) R.drawable.ic_pause else R.drawable.ic_play,
+                    btnBg,
+                    btnFg,
+                    "Play or pause audio",
                     48,
                 ) {}
-                btn.setOnClickListener { toggleVoicePlayback(stored, fileUrl, btn) }
-                if (isPlayingThis) playingBtn = btn // Rebind live button after message list rebuild.
-                audioRow.addView(btn)
-                audioRow.addView(TextView(this).apply {
-                    text = "▁▃▆▄▇▅▂▆▃▅  ${formatBytes(m.optLong("file_size", 0))}"
-                    textSize = 12f
-                    typeface = Typeface.MONOSPACE
-                    setTextColor(Color.parseColor(cOnPrimaryContainer))
-                    setPadding(dp(10), 0, dp(4), 0)
+                btn.setOnClickListener { toggleVoicePlayback(stored, fileUrl, btn, seek, tLbl, defLbl) }
+                if (isPlayingThis) {
+                    playingBtn = btn
+                    playingSeek = seek
+                    playingTimeLbl = tLbl
+                    playingDefaultLabel = defLbl
+                }
+                seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                        if (fromUser && playingKey == stored) runCatching { player?.seekTo(progress) }
+                    }
+                    override fun onStartTrackingTouch(sb: SeekBar?) {}
+                    override fun onStopTrackingTouch(sb: SeekBar?) {}
                 })
+                audioRow.addView(btn)
+                val mid = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(4), 0, dp(4), 0)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                if (!isVn) {
+                    mid.addView(TextView(this).apply {
+                        text = fileName
+                        textSize = 13f
+                        typeface = Typeface.DEFAULT_BOLD
+                        maxLines = 1
+                        setTextColor(Color.parseColor(if (outgoing) cOnPrimaryContainer else cOnSurface))
+                        setPadding(dp(8), 0, 0, dp(2))
+                    })
+                }
+                mid.addView(seek)
+                mid.addView(tLbl)
+                audioRow.addView(mid)
+                if (!isVn) {
+                    audioRow.addView(iconButton(R.drawable.ic_open_in_new, btnBg, btnFg, "Open audio in default app", 48) {
+                        LanmsgFileProvider.openInApp(this, stored, fileName, mime)
+                    })
+                }
                 bubble.addView(audioRow)
             }
             "file" -> {
-                bubble.addView(TextView(this).apply {
-                    text = fileName
-                    textSize = 14.5f
+                val extRaw = fileName.substringAfterLast('.', "FILE").uppercase(Locale.getDefault()).take(4)
+                val badgeBg = when (extRaw) {
+                    "APK" -> "#1D5740"
+                    "PDF" -> "#6B2632"
+                    "ZIP", "TAR", "7Z", "GZ" -> "#5C4319"
+                    else -> "#3D2140"
+                }
+                val frow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                frow.addView(TextView(this).apply {
+                    text = extRaw.ifEmpty { "FILE" }
+                    textSize = 11f
                     typeface = Typeface.DEFAULT_BOLD
-                    maxWidth = maxBubbleW - dp(28)
+                    gravity = Gravity.CENTER
+                    setTextColor(Color.parseColor("#FFFFFF"))
+                    background = roundedBg(badgeBg, 10f)
+                    setPadding(dp(8), dp(10), dp(8), dp(10))
+                    minWidth = dp(44)
+                })
+                val fCol = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(10), 0, dp(4), 0)
+                }
+                fCol.addView(TextView(this).apply {
+                    text = fileName
+                    textSize = 14f
+                    typeface = Typeface.DEFAULT_BOLD
+                    maxWidth = maxBubbleW - dp(84)
                     setTextColor(Color.parseColor("#F5E6F0"))
                 })
-                bubble.addView(TextView(this).apply {
-                    text = "${formatBytes(m.optLong("file_size", 0))}  $ts$ack"
+                fCol.addView(TextView(this).apply {
+                    text = buildReceiptText(ts, outgoing, acked, seen, formatBytes(m.optLong("file_size", 0)))
                     textSize = 11f
                     setTextColor(Color.parseColor("#E3C2D6"))
                 })
+                frow.addView(fCol)
+                bubble.addView(frow)
                 bubble.setOnClickListener {
-                    runCatching {
-                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(fileUrl)))
-                    }.onFailure {
-                        Toast.makeText(this, "No app available to open $fileName", Toast.LENGTH_SHORT).show()
-                    }
+                    LanmsgFileProvider.openInApp(this, stored, fileName, mime)
                 }
-                bubble.setOnLongClickListener { copyText("filename", fileName); true }
             }
             else -> {
                 val textBody = m.optString("text", "")
-                val shortSingleLine = textBody.length <= 26 && !textBody.contains('\n')
+                val shortSingleLine = textBody.length <= 24 && !textBody.contains('\n') && rToId.isEmpty()
                 if (shortSingleLine) {
                     val inlineRow = LinearLayout(this).apply {
                         orientation = LinearLayout.HORIZONTAL
@@ -1432,11 +2091,11 @@ class MainActivity : Activity() {
                     inlineRow.addView(TextView(this).apply {
                         text = textBody
                         textSize = 15.5f
-                        maxWidth = maxBubbleW - dp(84)
+                        maxWidth = maxBubbleW - dp(92)
                         setTextColor(Color.parseColor(if (outgoing) cOnPrimaryContainer else cOnSurface))
                     })
                     inlineRow.addView(TextView(this).apply {
-                        text = "$ts$ack"
+                        text = buildReceiptText(ts, outgoing, acked, seen)
                         textSize = 10.5f
                         setTextColor(Color.parseColor("#B7B0C7"))
                         setPadding(dp(8), 0, 0, dp(1))
@@ -1450,34 +2109,53 @@ class MainActivity : Activity() {
                         setTextColor(Color.parseColor(if (outgoing) cOnPrimaryContainer else cOnSurface))
                     })
                 }
-                bubble.setOnLongClickListener { copyText("message", textBody); true }
+                bubble.setOnClickListener { showMessageActions(m) }
             }
         }
 
-        val inlineTextDone = kind == "text" && m.optString("text", "").let { it.length <= 26 && !it.contains('\n') }
+        val inlineTextDone = kind == "text" && m.optString("text", "").let { it.length <= 24 && !it.contains('\n') && rToId.isEmpty() }
         if (kind != "file" && !inlineTextDone) {
             bubble.addView(TextView(this).apply {
-                text = "$ts$ack"
+                text = buildReceiptText(ts, outgoing, acked, seen)
                 textSize = 10.5f
                 gravity = Gravity.END
                 setTextColor(Color.parseColor("#B7B0C7"))
-                setPadding(dp(if (kind == "image") 6 else 0), dp(2), dp(if (kind == "image") 6 else 0), 0)
+                setPadding(dp(if (kind == "image" || kind == "video") 6 else 0), dp(2), dp(if (kind == "image" || kind == "video") 6 else 0), 0)
             })
         }
 
-        row.addView(bubble)
+        val replyQuick = iconButton(R.drawable.ic_reply, cSurface, "#6D677B", "Reply to message", 48) {
+            startReplyTo(m)
+        }.apply {
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply {
+                gravity = Gravity.CENTER_VERTICAL
+            }
+        }
+        if (outgoing) {
+            row.addView(replyQuick)
+            row.addView(bubble)
+        } else {
+            row.addView(bubble)
+            row.addView(replyQuick)
+        }
         return row
     }
 
     private fun stopPlayback() {
+        ui.removeCallbacks(progressTicker)
         runCatching { player?.release() }
         player = null
-        playingBtn?.text = "Play"
+        playingBtn?.setImageResource(R.drawable.ic_play)
+        playingSeek?.progress = 0
+        playingTimeLbl?.text = playingDefaultLabel
         playingBtn = null
+        playingSeek = null
+        playingTimeLbl = null
         playingKey = null
     }
 
-    private fun toggleVoicePlayback(key: String, url: String, btn: Button) {
+    private fun toggleVoicePlayback(key: String, url: String, btn: ImageButton, seek: SeekBar, timeLbl: TextView, defLabel: String) {
         if (playingKey == key) {
             stopPlayback()
             return
@@ -1487,7 +2165,12 @@ class MainActivity : Activity() {
             player = MediaPlayer().apply {
                 setDataSource(url)
                 setOnPreparedListener { mp ->
-                    if (playingKey == key) mp.start()
+                    if (playingKey == key) {
+                        seek.max = mp.duration.coerceAtLeast(1)
+                        timeLbl.text = "0:00 / ${formatDurationMs(mp.duration.toLong())}"
+                        mp.start()
+                        ui.post(progressTicker)
+                    }
                 }
                 setOnCompletionListener { ui.post { stopPlayback() } }
                 setOnErrorListener { _, _, _ ->
@@ -1501,7 +2184,10 @@ class MainActivity : Activity() {
             }
             playingKey = key
             playingBtn = btn
-            btn.text = "Stop"
+            playingSeek = seek
+            playingTimeLbl = timeLbl
+            playingDefaultLabel = defLabel
+            btn.setImageResource(R.drawable.ic_pause)
         }.onFailure {
             Toast.makeText(this, "Could not play audio", Toast.LENGTH_SHORT).show()
         }
@@ -1522,7 +2208,7 @@ class MainActivity : Activity() {
         val peerId = selectedPeerId ?: "all"
         bgExec.execute {
             runCatching {
-                val name = sanitizeFileName(queryDisplayName(uri) ?: "attachment")
+                val name = "${System.currentTimeMillis()}_${sanitizeFileName(queryDisplayName(uri) ?: "attachment")}"
                 val dest = File(cacheDir, name)
                 contentResolver.openInputStream(uri)?.use { input ->
                     FileOutputStream(dest).use { output -> input.copyTo(output) }

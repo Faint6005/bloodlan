@@ -1,7 +1,5 @@
 namespace lanmsg
 
-pub const VOICE_SAMPLE_RATE: u64 = 16000
-pub const VOICE_FRAME_BYTES: u64 = 640
 // "LVO1" (4 bytes) + seq u32 LE (4 bytes)
 pub const VOICE_HEADER_BYTES: u64 = 8
 

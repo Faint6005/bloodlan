@@ -11,6 +11,8 @@ pub struct StatusInfo {
 pub struct PeerItem {
     pub id: str,
     pub name: str,
+    pub original_name: str,
+    pub alias: str,
     pub ip: str,
     pub tcp_port: u16,
     pub online: bool,
@@ -30,6 +32,10 @@ pub struct MsgItem {
     pub ts: i64,
     pub outgoing: bool,
     pub acked: bool,
+    pub seen: bool,
+    pub reply_to_id: str,
+    pub reply_to_name: str,
+    pub reply_to_text: str,
 }
 
 pub struct CallInfo {
@@ -210,9 +216,23 @@ pub fn http_req(http_port: u16, method: str, path: str, body: str) -> Option<str
     .Some(raw)
 }
 
-pub fn ensure_daemon(http_port: u16) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process } {
+pub fn ensure_daemon(http_port: u16) needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process } {
     if http_req(http_port, "GET", "/api/status", "") is .Some(_) {
         return
+    }
+    if http_port == 45890 {
+        let sc = std.sys.Command {
+            program: "systemctl",
+            args: ["--user", "start", "lanmsg.service"],
+            cwd: "",
+            stdout: .Null,
+            stderr: .Null,
+            timeout_ns: 3_000_000_000,
+        }
+        let _ = try std.sys.run_bytes(sc, 256)
+        if http_req(http_port, "GET", "/api/status", "") is .Some(_) {
+            return
+        }
     }
     let home = std.sys.Env.var("HOME") ?? "."
     let local_bin = std.path.join(home, ".local/bin/lanmsg")
@@ -232,7 +252,7 @@ pub fn ensure_daemon(http_port: u16) needs { std.sys.Clock, std.sys.Env, std.sys
     let _ = try std.sys.run_bytes(cmd, 1024)
 }
 
-pub fn fetch_status(http_port: u16) -> StatusInfo needs { std.sys.Clock, std.sys.Net } {
+pub fn fetch_status(http_port: u16) -> StatusInfo needs { std.sys.Net } {
     let raw = http_req(http_port, "GET", "/api/status", "") ?? ""
     if raw.is_empty() {
         return StatusInfo { online: false, id: "", name: "", online_peers: 0, messages: 0 }
@@ -249,7 +269,7 @@ pub fn fetch_status(http_port: u16) -> StatusInfo needs { std.sys.Clock, std.sys
     StatusInfo { online: false, id: "", name: "", online_peers: 0, messages: 0 }
 }
 
-pub fn fetch_peers(http_port: u16) -> Vec<PeerItem> needs { std.sys.Clock, std.sys.Net } {
+pub fn fetch_peers(http_port: u16) -> Vec<PeerItem> needs { std.sys.Net } {
     let out: Vec<PeerItem> = []
     let raw = http_req(http_port, "GET", "/api/peers", "") ?? ""
     if raw.is_empty() {
@@ -263,6 +283,8 @@ pub fn fetch_peers(http_port: u16) -> Vec<PeerItem> needs { std.sys.Clock, std.s
                         out.push(PeerItem {
                             id: j_str(p, "id"),
                             name: j_str(p, "name"),
+                            original_name: j_str(p, "original_name"),
+                            alias: j_str(p, "alias"),
                             ip: j_str(p, "ip"),
                             tcp_port: j_u64(p, "tcp_port").to_u16(),
                             online: j_bool(p, "online"),
@@ -275,7 +297,7 @@ pub fn fetch_peers(http_port: u16) -> Vec<PeerItem> needs { std.sys.Clock, std.s
     out
 }
 
-pub fn fetch_messages(http_port: u16) -> Vec<MsgItem> needs { std.sys.Clock, std.sys.Net } {
+pub fn fetch_messages(http_port: u16) -> Vec<MsgItem> needs { std.sys.Net } {
     let out: Vec<MsgItem> = []
     let raw = http_req(http_port, "GET", "/api/messages", "") ?? ""
     if raw.is_empty() {
@@ -300,6 +322,10 @@ pub fn fetch_messages(http_port: u16) -> Vec<MsgItem> needs { std.sys.Clock, std
                             ts: j_i64(m, "ts"),
                             outgoing: j_bool(m, "outgoing"),
                             acked: j_bool(m, "acked"),
+                            seen: j_bool(m, "seen"),
+                            reply_to_id: j_str(m, "reply_to_id"),
+                            reply_to_name: j_str(m, "reply_to_name"),
+                            reply_to_text: j_str(m, "reply_to_text"),
                         })
                     }
                 }
@@ -309,7 +335,7 @@ pub fn fetch_messages(http_port: u16) -> Vec<MsgItem> needs { std.sys.Clock, std
     out
 }
 
-pub fn fetch_call(http_port: u16) -> CallInfo needs { std.sys.Clock, std.sys.Net } {
+pub fn fetch_call(http_port: u16) -> CallInfo needs { std.sys.Net } {
     let raw = http_req(http_port, "GET", "/api/call/status", "") ?? ""
     if raw.is_empty() {
         return CallInfo { phase: "idle", call_id: "", peer_id: "", peer_name: "", peer_ip: "", tx_packets: 0, rx_packets: 0 }
@@ -329,7 +355,7 @@ pub fn fetch_call(http_port: u16) -> CallInfo needs { std.sys.Clock, std.sys.Net
     CallInfo { phase: "idle", call_id: "", peer_id: "", peer_name: "", peer_ip: "", tx_packets: 0, rx_packets: 0 }
 }
 
-pub fn fetch_voice(http_port: u16) -> VoiceInfo needs { std.sys.Clock, std.sys.Net } {
+pub fn fetch_voice(http_port: u16) -> VoiceInfo needs { std.sys.Net } {
     let raw = http_req(http_port, "GET", "/api/voice/status", "") ?? ""
     if raw.is_empty() {
         return VoiceInfo { recording: false, elapsed_ms: 0 }
