@@ -401,7 +401,7 @@ def render_frame(idx):
             rad = 70 + k * 55 + ((t * 45) % 40)
             draw_ring(d, (img_x0 + img_x1)//2, (img_y0 + img_y1)//2, rad, 2, CRIMSON_HI, (0.35 - k * 0.08) * a * lp)
         mi = ICON_140.resize((104, 104), Image.LANCZOS)
-        layer.alpha_composite(mi, ((img_x0 + img_x1)//2 - 52, (img_y0 + img_y1)//2 - 52))
+        layer.alpha_composite(mi, (int((img_x0 + img_x1)//2 - 52), int((img_y0 + img_y1)//2 - 52)))
         d.text((cx0 + 28, cy0 + 298), "github.com", font=F_SMALL, fill=(LAVENDER[0], LAVENDER[1], LAVENDER[2], int(255*a*lp)))
         d.text((cx0 + 28, cy0 + 332), "Faint6005 / bloodlan", font=F_CARD_T, fill=(TEXT_HI[0], TEXT_HI[1], TEXT_HI[2], int(255*a*lp)))
         d.text((cx0 + 28, cy0 + 382), "Pure Blood Wi-Fi messenger, file sharing,", font=F_CARD_M, fill=(TEXT_MID[0], TEXT_MID[1], TEXT_MID[2], int(255*a*lp)))
