@@ -1065,6 +1065,21 @@ class MainActivity : Activity() {
         })
     }
 
+    private fun extractFirstUrl(text: String): String? {
+        val m = Regex("""https?://[^\s"'<>]+""").find(text) ?: return null
+        return m.value.trimEnd('.', ',', ')', ']', ';', '\'')
+    }
+
+    private fun isSafeExternalUrl(rawUrl: String): Boolean {
+        return runCatching {
+            val u = URL(rawUrl)
+            if (u.protocol != "http" && u.protocol != "https") return false
+            val host = u.host ?: return false
+            val addrs = java.net.InetAddress.getAllByName(host)
+            addrs.all { !it.isAnyLocalAddress && !it.isLoopbackAddress && !it.isSiteLocalAddress && !it.isLinkLocalAddress }
+        }.getOrDefault(false)
+    }
+
     private fun openSafeConnection(startUrl: String, userAgent: String): Pair<HttpURLConnection, String>? {
         var cur = startUrl
         for (hop in 0 until 4) {
