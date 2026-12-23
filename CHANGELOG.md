@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.4.2 (2026-12-23)
+
+- **Stable APK signing:** CI now signs builds with a persistent repository secret keystore (falling back to the default debug keystore for forks without secrets) and bumps `versionCode` to `2`, so future updates install right over the previous version without uninstalling.
+
 ## v0.4.1 (2026-12-23)
 
 - **Android reply bubble fix:** added explicit `WRAP_CONTENT` layout params inside message bubbles so reply text is no longer clipped to narrow quote card widths.
