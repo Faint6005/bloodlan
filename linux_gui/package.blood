@@ -1,7 +1,7 @@
 Package {
-    name: "lanmsg_gui"
+    name: "bloodlan_gui"
     version: "0.1.0"
-    entry: "lanmsg_gui.main"
+    entry: "bloodlan_gui.main"
     ffi: Ffi {
         symbols: [
             "gtk_init",

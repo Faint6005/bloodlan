@@ -1,4 +1,4 @@
-namespace lanmsg
+namespace bloodlan
 
 test "ipv4 parse and format roundtrip" {
     let ip = parse_ipv4("192.168.1.42")?
@@ -8,7 +8,7 @@ test "ipv4 parse and format roundtrip" {
 }
 
 test "hello msg ack wire codec roundtrip" {
-    let h = HelloPacket { id: "abc123", name: "Alice \"PC\"", tcp_port: 45889, ts: 1000 }
+    let h = HelloPacket { id: "abc123", name: "Alice \"PC\"", tcp_port: 45889, ts: 1000, latest_ver: "0.5.0" }
     let enc_h = encode_hello(h)
     let dec_h = decode_wire_packet(enc_h)?
     assert dec_h is .Hello { pkt: _ }
@@ -37,6 +37,7 @@ test "hello msg ack wire codec roundtrip" {
         reply_to_id: "",
         reply_to_name: "",
         reply_to_text: "",
+        reactions: [],
     }
     let enc_m = encode_msg_wire(m)
     let dec_m = decode_wire_packet(enc_m)?
@@ -102,12 +103,14 @@ test "peer table upsert and expiry" {
         peers: [],
         aliases: [],
         messages: [],
+        previews: [],
         call: idle_call_state(),
         next_seq: 1,
         msg_counter: 0,
         notify_enabled: false,
         active_chat: "",
         active_chat_ts_ms: 0,
+        known_latest_ver: "0.5.0",
     }
     st.upsert_peer("me", "Self", "127.0.0.1", 45889, 1000, false)
     assert st.peers.is_empty()
@@ -201,20 +204,30 @@ test "seen packet, reply fields, alias, and voice retention" {
         reply_to_id: "m0",
         reply_to_name: "Laptop",
         reply_to_text: "orig",
+        reactions: [ReactionEntry { from_id: "p1", from_name: "Phone", emoji: "❤️" }],
     }
     let rec = decode_msg_record(encode_msg_record(rm))?
     assert rec.seen
     assert rec.reply_to_id == "m0"
     assert rec.reply_to_text == "orig"
+    assert rec.reactions.len() == 1
+    assert rec.reactions[0].emoji == "❤️"
+    let rp = decode_wire_packet(encode_reaction(ReactionPacket { msg_id: "r1", from_id: "p1", from_name: "Phone", emoji: "😂", ts: 1001 }))?
+    if rp is .React { pkt } {
+        assert pkt.emoji == "😂"
+        assert pkt.msg_id == "r1"
+    } else {
+        assert false
+    }
 
-    let (m_apk, _) = mime_and_kind_for_file("lanmsg.apk")
+    let (m_apk, _) = mime_and_kind_for_file("bloodlan.apk")
     assert m_apk == "application/vnd.android.package-archive"
     assert is_voice_note_file("audio", "voice-123.wav")
     assert !is_voice_note_file("audio", "song.wav")
 
     let st = AppState {
         identity: NodeIdentity { id: "me", name: "Me" },
-        data_dir: "/tmp/lanmsg_test_nonexistent",
+        data_dir: "/tmp/bloodlan_test_nonexistent",
         tcp_port: 45889,
         http_port: 45890,
         mcast_port: 45888,
@@ -222,13 +235,28 @@ test "seen packet, reply fields, alias, and voice retention" {
         peers: [],
         aliases: [],
         messages: [],
+        previews: [],
         call: idle_call_state(),
         next_seq: 1,
         msg_counter: 0,
         notify_enabled: false,
         active_chat: "",
         active_chat_ts_ms: 0,
+        known_latest_ver: "0.5.0",
     }
     st.set_peer_alias("p1", "Buddy Phone")
     assert lookup_alias(st.aliases.view_of(), "p1") == "Buddy Phone"
+    let _ = st.add_message(ChatMessage {
+        seq: 0, id: "rx1", from_id: "p1", from_name: "Phone", to_id: "all",
+        kind: "text", text: "hi", file_name: "", stored_name: "", file_size: 0, mime: "",
+        ts: 1, outgoing: false, acked: false, seen: false,
+        reply_to_id: "", reply_to_name: "", reply_to_text: "", reactions: [],
+    })
+    assert st.toggle_reaction("rx1", "me", "Me", "👍")
+    assert st.messages[0].reactions.len() == 1
+    assert st.toggle_reaction("rx1", "me", "Me", "❤️")
+    assert st.messages[0].reactions.len() == 1
+    assert st.messages[0].reactions[0].emoji == "❤️"
+    assert st.toggle_reaction("rx1", "me", "Me", "❤️")
+    assert st.messages[0].reactions.is_empty()
 }

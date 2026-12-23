@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "lanmsg"
+rootProject.name = "bloodlan"
 include(":app")

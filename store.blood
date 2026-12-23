@@ -1,4 +1,4 @@
-namespace lanmsg
+namespace bloodlan
 
 pub struct PeerInfo {
     pub id: str,
@@ -56,6 +56,11 @@ pub struct PeerAlias {
     pub alias: str,
 }
 
+pub struct LinkPreviewCache {
+    pub url: str,
+    pub json: str,
+}
+
 pub struct AppState {
     pub identity: NodeIdentity,
     pub data_dir: str,
@@ -66,12 +71,14 @@ pub struct AppState {
     pub peers: Vec<PeerInfo>,
     pub aliases: Vec<PeerAlias>,
     pub messages: Vec<ChatMessage>,
+    pub previews: Vec<LinkPreviewCache>,
     pub call: CallState,
     pub next_seq: u64,
     pub msg_counter: u64,
     pub notify_enabled: bool,
     pub active_chat: str,
     pub active_chat_ts_ms: i64,
+    pub known_latest_ver: str,
 }
 
 pub fn lookup_alias(aliases: [PeerAlias], id: str) -> str {
@@ -196,6 +203,7 @@ pub fn AppState.add_message(mut st: AppState, move msg: ChatMessage) -> u64 {
         reply_to_id: msg.reply_to_id,
         reply_to_name: msg.reply_to_name,
         reply_to_text: msg.reply_to_text,
+        reactions: msg.reactions,
     }
     st.messages.push(move rec)
     // Keep last 500 messages in RAM.
@@ -228,6 +236,61 @@ pub fn AppState.mark_seen(mut st: AppState, msg_id: str) -> bool {
         }
     }
     changed
+}
+
+pub fn AppState.toggle_reaction(mut st: AppState, msg_id: str, from_id: str, from_name: str, emoji: str) -> bool {
+    for i in 0u64..st.messages.len() {
+        if st.messages[i].id != msg_id {
+            continue
+        }
+        let kept: Vec<ReactionEntry> = []
+        let had_same = false
+        for r in st.messages[i].reactions {
+            if r.from_id == from_id {
+                if r.emoji == emoji {
+                    had_same = true
+                }
+            } else {
+                kept.push(r.clone())
+            }
+        }
+        if !had_same && !emoji.is_empty() {
+            kept.push(ReactionEntry {
+                from_id: from_id.clone(),
+                from_name: from_name.clone(),
+                emoji: emoji.clone(),
+            })
+        }
+        st.messages[i].reactions = move kept
+        return true
+    }
+    false
+}
+
+pub fn AppState.cache_preview(mut st: AppState, url: str, json: str) {
+    for i in 0u64..st.previews.len() {
+        if st.previews[i].url == url {
+            st.previews[i].json = json.clone()
+            return
+        }
+    }
+    if st.previews.len() >= 60 {
+        let kept: Vec<LinkPreviewCache> = []
+        for i in 1u64..st.previews.len() {
+            kept.push(st.previews[i].clone())
+        }
+        st.previews = move kept
+    }
+    st.previews.push(LinkPreviewCache { url: url.clone(), json: json.clone() })
+}
+
+pub fn AppState.get_cached_preview(st: AppState, url: str) -> Option<str> {
+    for p in st.previews {
+        if p.url == url {
+            return .Some(p.json.clone())
+        }
+    }
+    .None
 }
 
 priv fn parse_voice_ts_ms(name: str) -> Option<i64> {
@@ -325,7 +388,7 @@ pub fn AppState.next_msg_id(mut st: AppState, ts: i64) -> str {
 
 pub fn default_data_dir() -> str needs { std.sys.Env } {
     let home = std.sys.Env.var("HOME") ?? "."
-    std.path.join(home, ".local/share/lanmsg")
+    std.path.join(home, ".local/share/bloodlan")
 }
 
 pub fn load_or_create_identity(

@@ -1,5 +1,5 @@
 Package {
-    name: "lanmsg"
+    name: "bloodlan"
     version: "0.1.0"
-    entry: "lanmsg.main"
+    entry: "bloodlan.main"
 }

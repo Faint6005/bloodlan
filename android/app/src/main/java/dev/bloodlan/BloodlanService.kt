@@ -1,4 +1,4 @@
-package dev.lanmsg
+package dev.bloodlan
 
 import android.Manifest
 import android.app.Notification
@@ -25,7 +25,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.atomic.AtomicBoolean
 
-class LanmsgService : Service() {
+class BloodlanService : Service() {
     private var multicastLock: WifiManager.MulticastLock? = null
     private var daemonProc: Process? = null
     private var watcher: Thread? = null
@@ -37,16 +37,16 @@ class LanmsgService : Service() {
     private var msgNotifId = 50000
 
     companion object {
-        private const val CH_BG = "lanmsg_bg"
-        private const val CH_MSG = "lanmsg_msg"
-        private const val CH_CALL = "lanmsg_call"
+        private const val CH_BG = "bloodlan_bg"
+        private const val CH_MSG = "bloodlan_msg"
+        private const val CH_CALL = "bloodlan_call"
         private const val BG_NOTIF_ID = 45889
         private const val CALL_NOTIF_ID = 45892
         private const val TCP_PORT = 45889
         private const val HTTP_PORT = 45890
         private const val MCAST_PORT = 45888
         private const val AUDIO_PORT = 45891
-        const val ACTION_SET_SPEAKER = "dev.lanmsg.SET_SPEAKER"
+        const val ACTION_SET_SPEAKER = "dev.bloodlan.SET_SPEAKER"
         const val EXTRA_SPEAKER = "speaker"
         @Volatile
         var speakerOn: Boolean = false
@@ -92,9 +92,9 @@ class LanmsgService : Service() {
 
     private fun buildBgNotification(): Notification =
         Notification.Builder(this, CH_BG)
-            .setContentTitle("lanmsg is running")
+            .setContentTitle("bloodlan is running")
             .setContentText("Listening for Wi-Fi messages & calls (plain LAN)")
-            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setSmallIcon(R.drawable.ic_stat_bloodlan)
             .setContentIntent(openAppIntent())
             .setOngoing(true)
             .build()
@@ -120,7 +120,7 @@ class LanmsgService : Service() {
         promoteForeground()
 
         val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-        multicastLock = wifi.createMulticastLock("lanmsg-mcast").apply {
+        multicastLock = wifi.createMulticastLock("bloodlan-mcast").apply {
             setReferenceCounted(false)
             acquire()
         }
@@ -130,9 +130,9 @@ class LanmsgService : Service() {
     }
 
     private fun startBloodDaemon() {
-        val bin = File(applicationInfo.nativeLibraryDir, "liblanmsg_bin.so")
+        val bin = File(applicationInfo.nativeLibraryDir, "libbloodlan_bin.so")
         if (!bin.exists()) return
-        val dataDir = File(filesDir, "lanmsg").apply { mkdirs() }.absolutePath
+        val dataDir = File(filesDir, "bloodlan").apply { mkdirs() }.absolutePath
         val deviceName = Build.MODEL ?: "Android"
         try {
             val pb = ProcessBuilder(
@@ -238,12 +238,12 @@ class LanmsgService : Service() {
 
     private fun autoSaveToDownloads(senderName: String, fileName: String, storedName: String, mime: String): Boolean {
         if (storedName.isEmpty() || storedName.contains("/") || storedName.contains("..")) return false
-        val src = File(File(filesDir, "lanmsg/files"), storedName)
+        val src = File(File(filesDir, "bloodlan/files"), storedName)
         if (!src.exists()) return false
         val safeSender = sanitizeSegment(senderName, "unknown-device")
         val safeFile = sanitizeSegment(fileName, "file")
-        val resolvedMime = LanmsgFileProvider.resolveMime(safeFile, mime)
-        val relPath = "${Environment.DIRECTORY_DOWNLOADS}/lanmsg/$safeSender"
+        val resolvedMime = BloodlanFileProvider.resolveMime(safeFile, mime)
+        val relPath = "${Environment.DIRECTORY_DOWNLOADS}/bloodlan/$safeSender"
 
         if (Build.VERSION.SDK_INT >= 29) {
             if (writeToMediaStoreDownloads(src, relPath, safeFile, resolvedMime)) return true
@@ -256,7 +256,7 @@ class LanmsgService : Service() {
         return try {
             @Suppress("DEPRECATION")
             val base = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-            val dir = File(base, "lanmsg/$safeSender").apply { mkdirs() }
+            val dir = File(base, "bloodlan/$safeSender").apply { mkdirs() }
             var dest = File(dir, safeFile)
             var idx = 1
             while (dest.exists() && idx < 999) {
@@ -276,7 +276,7 @@ class LanmsgService : Service() {
         val popup = Notification.Builder(this, CH_MSG)
             .setContentTitle(from)
             .setContentText(text)
-            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setSmallIcon(R.drawable.ic_stat_bloodlan)
             .setContentIntent(openAppIntent())
             .setAutoCancel(true)
             .build()
@@ -315,10 +315,10 @@ class LanmsgService : Service() {
                         val saved = autoSaveToDownloads(from, fileName, storedName, mime)
                         if (!suppressPopup) {
                             val text = when (kind) {
-                                "image" -> if (saved) "Saved image to Downloads/lanmsg/$from" else "Sent an image (tap to open)"
-                                "video" -> if (saved) "Saved video to Downloads/lanmsg/$from" else "Sent a video (tap to open)"
-                                "audio" -> if (saved) "Saved $fileName to Downloads/lanmsg/$from" else "Sent audio: $fileName"
-                                else -> if (saved) "Saved $fileName to Downloads/lanmsg/$from" else "Sent $fileName (tap to open)"
+                                "image" -> if (saved) "Saved image to Downloads/bloodlan/$from" else "Sent an image (tap to open)"
+                                "video" -> if (saved) "Saved video to Downloads/bloodlan/$from" else "Sent a video (tap to open)"
+                                "audio" -> if (saved) "Saved $fileName to Downloads/bloodlan/$from" else "Sent audio: $fileName"
+                                else -> if (saved) "Saved $fileName to Downloads/bloodlan/$from" else "Sent $fileName (tap to open)"
                             }
                             postMsgNotification(mgr, from, text)
                         }
@@ -410,13 +410,13 @@ class LanmsgService : Service() {
     private fun createChannels() {
         val mgr = getSystemService(NotificationManager::class.java)
         mgr.createNotificationChannel(
-            NotificationChannel(CH_BG, "lanmsg Background", NotificationManager.IMPORTANCE_LOW)
+            NotificationChannel(CH_BG, "bloodlan Background", NotificationManager.IMPORTANCE_LOW)
         )
         mgr.createNotificationChannel(
-            NotificationChannel(CH_MSG, "lanmsg Messages", NotificationManager.IMPORTANCE_HIGH)
+            NotificationChannel(CH_MSG, "bloodlan Messages", NotificationManager.IMPORTANCE_HIGH)
         )
         mgr.createNotificationChannel(
-            NotificationChannel(CH_CALL, "lanmsg Voice Calls", NotificationManager.IMPORTANCE_HIGH)
+            NotificationChannel(CH_CALL, "bloodlan Voice Calls", NotificationManager.IMPORTANCE_HIGH)
         )
     }
 }

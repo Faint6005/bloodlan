@@ -1,5 +1,5 @@
 .blood/
-lanmsg
+bloodlan
 *.log
 android/.gradle/
 android/app/build/

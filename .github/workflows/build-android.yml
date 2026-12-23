@@ -35,12 +35,12 @@ jobs:
         with:
           packages: "platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018"
 
-      - name: Cross-compile Blood lanmsg core for android-arm64
+      - name: Cross-compile Blood bloodlan core for android-arm64
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
         run: |
           set -euo pipefail
-          IR_DIR="/tmp/lanmsg-arm64-ir"
+          IR_DIR="/tmp/bloodlan-arm64-ir"
           rm -rf "$IR_DIR"
           mkdir -p android/app/src/main/jniLibs/arm64-v8a
           blood build --target android-arm64 --emit ir -o "$IR_DIR"
@@ -48,7 +48,7 @@ jobs:
           # Work around Blood 0.0.19 omitting `declare @llvm.fshr.i64` in android-arm64 IR shards.
           python3 - <<'PY'
           import glob, os, re, sys
-          ir_dir = "/tmp/lanmsg-arm64-ir"
+          ir_dir = "/tmp/bloodlan-arm64-ir"
           decl = "declare i64 @llvm.fshr.i64(i64, i64, i64) nounwind readnone\n"
           patched = []
           leftover = {}
@@ -80,7 +80,7 @@ jobs:
             | xargs -P "$(nproc)" -I {} sh -c 'exec "$1" -c $2 "$3/$4" -o "$3/.obj/$4.o"' _ "$NDK_CC" "$CFLAGS" "$IR_DIR" {}
           cat > "$IR_DIR/android_compat.c" <<'EOF'
           #include <errno.h>
-          /* Bionic added posix_spawn_file_actions_addchdir_np in API 34; lanmsg never passes cwd. */
+          /* Bionic added posix_spawn_file_actions_addchdir_np in API 34; bloodlan never passes cwd. */
           int posix_spawn_file_actions_addchdir_np(void *fa, const char *path) {
               (void)fa;
               (void)path;
@@ -88,8 +88,8 @@ jobs:
           }
           EOF
           "$NDK_CC" -c -O2 -fPIC "$IR_DIR/android_compat.c" -o "$IR_DIR/.obj/android_compat.o"
-          "$NDK_CC" -fPIE -pie -o android/app/src/main/jniLibs/arm64-v8a/liblanmsg_bin.so "$IR_DIR"/.obj/*.o -lm
-          ls -lh android/app/src/main/jniLibs/arm64-v8a/liblanmsg_bin.so
+          "$NDK_CC" -fPIE -pie -o android/app/src/main/jniLibs/arm64-v8a/libbloodlan_bin.so "$IR_DIR"/.obj/*.o -lm
+          ls -lh android/app/src/main/jniLibs/arm64-v8a/libbloodlan_bin.so
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -101,8 +101,8 @@ jobs:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/lanmsg-signing.jks
-            echo "ANDROID_KEYSTORE_PATH=/tmp/lanmsg-signing.jks" >> "$GITHUB_ENV"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/bloodlan-signing.jks
+            echo "ANDROID_KEYSTORE_PATH=/tmp/bloodlan-signing.jks" >> "$GITHUB_ENV"
             echo "Loaded permanent signing keystore"
           else
             echo "No signing secret set; using ephemeral debug keystore"
@@ -121,5 +121,5 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: lanmsg-android-apk
+          name: bloodlan-android-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk

@@ -1,4 +1,4 @@
-namespace lanmsg
+namespace bloodlan
 
 // "LVO1" (4 bytes) + seq u32 LE (4 bytes)
 pub const VOICE_HEADER_BYTES: u64 = 8

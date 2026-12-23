@@ -1,11 +1,36 @@
-namespace lanmsg_gui
+namespace bloodlan_gui
+
+pub const APP_VERSION: str = "0.5.0"
 
 pub struct StatusInfo {
     pub online: bool,
     pub id: str,
     pub name: str,
+    pub version: str,
+    pub known_latest_ver: str,
     pub online_peers: u64,
     pub messages: u64,
+}
+
+pub struct ReactionItem {
+    pub from_id: str,
+    pub from_name: str,
+    pub emoji: str,
+}
+
+pub struct LinkPreview {
+    pub ok: bool,
+    pub url: str,
+    pub site: str,
+    pub title: str,
+    pub description: str,
+    pub image_file: str,
+}
+
+pub struct UpdateInfo {
+    pub update_available: bool,
+    pub latest: str,
+    pub url: str,
 }
 
 pub struct PeerItem {
@@ -36,6 +61,7 @@ pub struct MsgItem {
     pub reply_to_id: str,
     pub reply_to_name: str,
     pub reply_to_text: str,
+    pub reactions: Vec<ReactionItem>,
 }
 
 pub struct CallInfo {
@@ -56,16 +82,16 @@ pub struct VoiceInfo {
 
 pub fn default_data_dir() -> str needs { std.sys.Env } {
     let home = std.sys.Env.var("HOME") ?? "."
-    std.path.join(home, ".local/share/lanmsg")
+    std.path.join(home, ".local/share/bloodlan")
 }
 
 pub fn icon_path() -> str needs { std.sys.Env, std.sys.Fs } {
     let home = std.sys.Env.var("HOME") ?? "."
-    let p1 = std.path.join(home, ".local/share/icons/hicolor/scalable/apps/lanmsg.svg")
+    let p1 = std.path.join(home, ".local/share/icons/hicolor/scalable/apps/bloodlan.svg")
     if (try std.sys.Fs.exists(p1)).ok() == .Some(true) {
         return p1
     }
-    "desktop/lanmsg.svg"
+    "desktop/bloodlan.svg"
 }
 
 pub fn json_escape(s: str) -> str {
@@ -131,7 +157,7 @@ priv fn j_bool(v: std.json.Value, key: str) -> bool {
 
 pub fn send_icon_path() -> str needs { std.sys.Env, std.sys.Fs } {
     let home = std.sys.Env.var("HOME") ?? "."
-    let p1 = std.path.join(home, ".local/share/lanmsg/send.svg")
+    let p1 = std.path.join(home, ".local/share/bloodlan/send.svg")
     if (try std.sys.Fs.exists(p1)).ok() == .Some(true) {
         return p1
     }
@@ -223,7 +249,7 @@ pub fn ensure_daemon(http_port: u16) needs { std.sys.Env, std.sys.Fs, std.sys.Ne
     if http_port == 45890 {
         let sc = std.sys.Command {
             program: "systemctl",
-            args: ["--user", "start", "lanmsg.service"],
+            args: ["--user", "start", "bloodlan.service"],
             cwd: "",
             stdout: .Null,
             stderr: .Null,
@@ -235,11 +261,11 @@ pub fn ensure_daemon(http_port: u16) needs { std.sys.Env, std.sys.Fs, std.sys.Ne
         }
     }
     let home = std.sys.Env.var("HOME") ?? "."
-    let local_bin = std.path.join(home, ".local/bin/lanmsg")
+    let local_bin = std.path.join(home, ".local/bin/bloodlan")
     let bin = if (try std.sys.Fs.exists(local_bin)).ok() == .Some(true) {
         local_bin
     } else {
-        "lanmsg"
+        "bloodlan"
     }
     let cmd = std.sys.Command {
         program: bin,
@@ -255,18 +281,20 @@ pub fn ensure_daemon(http_port: u16) needs { std.sys.Env, std.sys.Fs, std.sys.Ne
 pub fn fetch_status(http_port: u16) -> StatusInfo needs { std.sys.Net } {
     let raw = http_req(http_port, "GET", "/api/status", "") ?? ""
     if raw.is_empty() {
-        return StatusInfo { online: false, id: "", name: "", online_peers: 0, messages: 0 }
+        return StatusInfo { online: false, id: "", name: "", version: APP_VERSION, known_latest_ver: APP_VERSION, online_peers: 0, messages: 0 }
     }
     if (try std.json.Value.parse(raw)).ok() is .Some(v) {
         return StatusInfo {
             online: j_bool(v, "ok"),
             id: j_str(v, "id"),
             name: j_str(v, "name"),
+            version: j_str(v, "version"),
+            known_latest_ver: j_str(v, "known_latest_ver"),
             online_peers: j_u64(v, "online_peers"),
             messages: j_u64(v, "messages"),
         }
     }
-    StatusInfo { online: false, id: "", name: "", online_peers: 0, messages: 0 }
+    StatusInfo { online: false, id: "", name: "", version: APP_VERSION, known_latest_ver: APP_VERSION, online_peers: 0, messages: 0 }
 }
 
 pub fn fetch_peers(http_port: u16) -> Vec<PeerItem> needs { std.sys.Net } {
@@ -308,7 +336,25 @@ pub fn fetch_messages(http_port: u16) -> Vec<MsgItem> needs { std.sys.Net } {
             if arr_v.is_array() {
                 for i in 0u64..arr_v.len() {
                     if arr_v.at_view(i) is .Some(m) {
-                        out.push(MsgItem {
+                            let rx: Vec<ReactionItem> = []
+                            if m.get_view("reactions") is .Some(rarr) {
+                                if rarr.is_array() {
+                                    for ri in 0u64..rarr.len() {
+                                        if rarr.at_view(ri) is .Some(rit) {
+                                            let em = j_str(rit, "emoji")
+                                            let rfid = j_str(rit, "from_id")
+                                            if !em.is_empty() && !rfid.is_empty() {
+                                                rx.push(ReactionItem {
+                                                    from_id: rfid,
+                                                    from_name: j_str(rit, "from_name"),
+                                                    emoji: em,
+                                                })
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            out.push(MsgItem {
                             seq: j_u64(m, "seq"),
                             id: j_str(m, "id"),
                             from_id: j_str(m, "from_id"),
@@ -326,6 +372,7 @@ pub fn fetch_messages(http_port: u16) -> Vec<MsgItem> needs { std.sys.Net } {
                             reply_to_id: j_str(m, "reply_to_id"),
                             reply_to_name: j_str(m, "reply_to_name"),
                             reply_to_text: j_str(m, "reply_to_text"),
+                            reactions: move rx,
                         })
                     }
                 }
@@ -417,4 +464,136 @@ pub fn format_ts_hhmm(ts_ms: i64, tz_offset_secs: i64) -> str {
     let hs = if hh < 10 { "0$hh" } else { "$hh" }
     let ms = if mm < 10 { "0$mm" } else { "$mm" }
     "$hs:$ms"
+}
+
+pub fn ver_is_newer(cand: str, cur: str) -> bool {
+    let ct = cand.trim()
+    let bt = cur.trim()
+    let c_no_v = if ct.starts_with("v") || ct.starts_with("V") {
+        let v: view str = ct[1..ct.len()]
+        v.to_owned()
+    } else {
+        ct
+    }
+    let b_no_v = if bt.starts_with("v") || bt.starts_with("V") {
+        let v: view str = bt[1..bt.len()]
+        v.to_owned()
+    } else {
+        bt
+    }
+    let cp = c_no_v.split(".")
+    let bp = b_no_v.split(".")
+    for i in 0u64..3u64 {
+        let a = if i < cp.len() { (try std.num.parse_u64(cp[i])).ok() ?? 0 } else { 0 }
+        let b = if i < bp.len() { (try std.num.parse_u64(bp[i])).ok() ?? 0 } else { 0 }
+        if a > b { return true }
+        if a < b { return false }
+    }
+    false
+}
+
+pub fn extract_first_url(text: str) -> Option<str> {
+    let start_opt: Option<u64> = match (try text.find("https://")).ok() {
+        .Some(p) => Option.Some(p),
+        .None => (try text.find("http://")).ok(),
+    }
+    let .Some(s) = start_opt else { return .None }
+    let e = s
+    while e < text.len() {
+        let b = text.byte(e)
+        if b == ' ' || b == '\n' || b == '\r' || b == '\t' || b == '"' || b == '<' || b == '>' {
+            break
+        }
+        e += 1
+    }
+    while e > s {
+        let b = text.byte(e - 1)
+        if b == '.' || b == ',' || b == ')' || b == ']' || b == ';' || b == '\'' {
+            e -= 1
+        } else {
+            break
+        }
+    }
+    if e <= s + 10 {
+        return .None
+    }
+    let v: view str = text[s..e]
+    .Some(v.to_owned())
+}
+
+pub fn url_encode_query(s: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let out = std.bytes.Bytes.with_capacity(s.len() * 2)
+    for b in std.bytes.of_str(s) {
+        let ok = (b >= 'a' && b <= 'z')
+            || (b >= 'A' && b <= 'Z')
+            || (b >= '0' && b <= '9')
+            || b == '-' || b == '_' || b == '.' || b == '~'
+        if ok {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            out.push_byte(hex.byte((b >> 4).to_u64()))
+            out.push_byte(hex.byte((b & 15).to_u64()))
+        }
+    }
+    (try out.to_str()).ok() ?? s
+}
+
+pub fn fetch_link_preview(http_port: u16, url: str) -> Option<LinkPreview> needs { std.sys.Net } {
+    let q = "/api/link-preview?url=${url_encode_query(url)}"
+    let raw = http_req(http_port, "GET", q, "") ?? ""
+    if raw.is_empty() { return .None }
+    if (try std.json.Value.parse(raw)).ok() is .Some(v) {
+        if j_bool(v, "ok") {
+            return .Some(LinkPreview {
+                ok: true,
+                url: j_str(v, "url"),
+                site: j_str(v, "site"),
+                title: j_str(v, "title"),
+                description: j_str(v, "description"),
+                image_file: j_str(v, "image_file"),
+            })
+        }
+    }
+    .None
+}
+
+pub fn check_update_api(http_port: u16) -> UpdateInfo needs { std.sys.Net } {
+    let raw = http_req(http_port, "GET", "/api/check-update", "") ?? ""
+    if (try std.json.Value.parse(raw)).ok() is .Some(v) {
+        if j_bool(v, "update_available") {
+            return UpdateInfo {
+                update_available: true,
+                latest: j_str(v, "latest"),
+                url: j_str(v, "url"),
+            }
+        }
+    }
+    UpdateInfo { update_available: false, latest: "", url: "" }
+}
+
+pub fn today_ymd() -> str needs { std.sys.Process } {
+    let cmd = std.sys.Command {
+        program: "date",
+        args: ["+%Y-%m-%d"],
+        cwd: "",
+        stdout: .Capture,
+        stderr: .Null,
+        timeout_ns: 1_000_000_000,
+    }
+    let res = (try std.sys.run_bytes(cmd, 32)).ok()
+    if res is .Some(out) {
+        return ((try std.text.from_utf8(out.stdout)).ok() ?? "").trim()
+    }
+    ""
+}
+
+pub fn load_text_file(data_dir: str, name: str) -> str needs { std.sys.Fs } {
+    ((try std.sys.Fs.read_text(std.path.join(data_dir, name))).ok() ?? "").trim()
+}
+
+pub fn save_text_file(data_dir: str, name: str, val: str) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.make_dir_all(data_dir)
+    let _ = try std.sys.write_text(std.path.join(data_dir, name), val)
 }

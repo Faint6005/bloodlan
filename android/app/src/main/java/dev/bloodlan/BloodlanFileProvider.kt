@@ -1,4 +1,4 @@
-package dev.lanmsg
+package dev.bloodlan
 
 import android.content.ContentProvider
 import android.content.ContentValues
@@ -20,9 +20,9 @@ import java.io.FileNotFoundException
  * Zero-dependency ContentProvider serving received/sent files from app storage
  * so ACTION_VIEW opens APKs, PDFs, images, videos, and audio in default apps.
  */
-class LanmsgFileProvider : ContentProvider() {
+class BloodlanFileProvider : ContentProvider() {
     companion object {
-        const val AUTHORITY = "dev.lanmsg.files"
+        const val AUTHORITY = "dev.bloodlan.files"
 
         fun resolveMime(fileName: String, hintMime: String = ""): String {
             val lower = fileName.lowercase()
@@ -62,7 +62,7 @@ class LanmsgFileProvider : ContentProvider() {
                 .build()
 
         fun openInApp(context: Context, storedName: String, displayName: String, hintMime: String = "") {
-            val file = File(File(context.filesDir, "lanmsg/files"), storedName)
+            val file = File(File(context.filesDir, "bloodlan/files"), storedName)
             if (storedName.isEmpty() || storedName.contains("/") || storedName.contains("..") || !file.exists()) {
                 Toast.makeText(context, "File is no longer available", Toast.LENGTH_SHORT).show()
                 return
@@ -70,7 +70,7 @@ class LanmsgFileProvider : ContentProvider() {
             val mime = resolveMime(displayName.ifEmpty { storedName }, hintMime)
             if (mime == "application/vnd.android.package-archive" && Build.VERSION.SDK_INT >= 26) {
                 if (!context.packageManager.canRequestPackageInstalls()) {
-                    Toast.makeText(context, "Allow 'Install unknown apps' for lanmsg, then tap again", Toast.LENGTH_LONG).show()
+                    Toast.makeText(context, "Allow 'Install unknown apps' for bloodlan, then tap again", Toast.LENGTH_LONG).show()
                     val permIntent = Intent(
                         Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                         Uri.parse("package:${context.packageName}"),
@@ -101,7 +101,7 @@ class LanmsgFileProvider : ContentProvider() {
             throw FileNotFoundException("Invalid file name")
         }
         val ctx = context ?: throw FileNotFoundException("No context")
-        val baseDir = File(ctx.filesDir, "lanmsg/files")
+        val baseDir = File(ctx.filesDir, "bloodlan/files")
         val f = File(baseDir, seg)
         if (!f.canonicalPath.startsWith(baseDir.canonicalPath + File.separator) || !f.exists()) {
             throw FileNotFoundException(seg)

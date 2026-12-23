@@ -1,4 +1,4 @@
-package dev.lanmsg
+package dev.bloodlan
 
 import android.annotation.SuppressLint
 import android.media.AudioAttributes

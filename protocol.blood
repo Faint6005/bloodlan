@@ -1,6 +1,6 @@
-namespace lanmsg
+namespace bloodlan
 
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = "0.5.0"
 pub const DEFAULT_TCP_PORT: u16 = 45889
 pub const DEFAULT_HTTP_PORT: u16 = 45890
 pub const DEFAULT_MCAST_PORT: u16 = 45888
@@ -14,6 +14,32 @@ pub const VOICE_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000
 
 pub fn is_voice_note_file(kind: str, file_name: str) -> bool {
     kind == "audio" && file_name.starts_with("voice-") && file_name.ends_with(".wav")
+}
+
+pub fn ver_gt(cand: str, cur: str) -> bool {
+    let ct = cand.trim()
+    let bt = cur.trim()
+    let c_no_v = if ct.starts_with("v") || ct.starts_with("V") {
+        let v: view str = ct[1..ct.len()]
+        v.to_owned()
+    } else {
+        ct
+    }
+    let b_no_v = if bt.starts_with("v") || bt.starts_with("V") {
+        let v: view str = bt[1..bt.len()]
+        v.to_owned()
+    } else {
+        bt
+    }
+    let cp = c_no_v.split(".")
+    let bp = b_no_v.split(".")
+    for i in 0u64..3u64 {
+        let a = if i < cp.len() { (try std.num.parse_u64(cp[i])).ok() ?? 0 } else { 0 }
+        let b = if i < bp.len() { (try std.num.parse_u64(bp[i])).ok() ?? 0 } else { 0 }
+        if a > b { return true }
+        if a < b { return false }
+    }
+    false
 }
 
 pub fn clip_utf8(s: str, max_bytes: u64) -> str {
@@ -165,6 +191,21 @@ pub struct HelloPacket {
     pub name: str,
     pub tcp_port: u16,
     pub ts: i64,
+    pub latest_ver: str,
+}
+
+pub struct ReactionEntry {
+    pub from_id: str,
+    pub from_name: str,
+    pub emoji: str,
+}
+
+pub struct ReactionPacket {
+    pub msg_id: str,
+    pub from_id: str,
+    pub from_name: str,
+    pub emoji: str,
+    pub ts: i64,
 }
 
 pub struct ChatMessage {
@@ -186,6 +227,7 @@ pub struct ChatMessage {
     pub reply_to_id: str,
     pub reply_to_name: str,
     pub reply_to_text: str,
+    pub reactions: Vec<ReactionEntry>,
 }
 
 pub struct FileHeader {
@@ -229,6 +271,7 @@ pub enum WirePacket {
     Msg { msg: ChatMessage },
     Ack { pkt: AckPacket },
     Seen { pkt: SeenPacket },
+    React { pkt: ReactionPacket },
     Call { sig: CallSignal },
     File { hdr: FileHeader },
 }
@@ -303,7 +346,8 @@ pub fn encode_call_signal(s: CallSignal) -> str {
 pub fn encode_hello(h: HelloPacket) -> str {
     let id = json_escape(h.id)
     let name = json_escape(h.name)
-    "{\"type\":\"hello\",\"id\":\"$id\",\"name\":\"$name\",\"tcp_port\":${h.tcp_port},\"ts\":${h.ts}}\n"
+    let lv = json_escape(h.latest_ver)
+    "{\"type\":\"hello\",\"id\":\"$id\",\"name\":\"$name\",\"tcp_port\":${h.tcp_port},\"ts\":${h.ts},\"latest_ver\":\"$lv\"}\n"
 }
 
 pub fn encode_msg_wire(m: ChatMessage) -> str {
@@ -335,7 +379,15 @@ pub fn encode_msg_record(m: ChatMessage) -> str {
     let out_b = if m.outgoing { "true" } else { "false" }
     let ack_b = if m.acked { "true" } else { "false" }
     let seen_b = if m.seen { "true" } else { "false" }
-    "{\"seq\":${m.seq},\"id\":\"$id\",\"from_id\":\"$fid\",\"from_name\":\"$fname\",\"to\":\"$to\",\"kind\":\"$kind\",\"text\":\"$text\",\"file_name\":\"$fnm\",\"stored_name\":\"$snm\",\"file_size\":${m.file_size},\"mime\":\"$mime\",\"ts\":${m.ts},\"outgoing\":$out_b,\"acked\":$ack_b,\"seen\":$seen_b,\"reply_to_id\":\"$rid\",\"reply_to_name\":\"$rname\",\"reply_to_text\":\"$rtext\"}"
+    let r_items: Vec<str> = []
+    for r in m.reactions {
+        let rfid = json_escape(r.from_id)
+        let rfn = json_escape(r.from_name)
+        let rem = json_escape(r.emoji)
+        r_items.push("{\"from_id\":\"$rfid\",\"from_name\":\"$rfn\",\"emoji\":\"$rem\"}")
+    }
+    let rx_json = std.text.join(r_items, ",")
+    "{\"seq\":${m.seq},\"id\":\"$id\",\"from_id\":\"$fid\",\"from_name\":\"$fname\",\"to\":\"$to\",\"kind\":\"$kind\",\"text\":\"$text\",\"file_name\":\"$fnm\",\"stored_name\":\"$snm\",\"file_size\":${m.file_size},\"mime\":\"$mime\",\"ts\":${m.ts},\"outgoing\":$out_b,\"acked\":$ack_b,\"seen\":$seen_b,\"reply_to_id\":\"$rid\",\"reply_to_name\":\"$rname\",\"reply_to_text\":\"$rtext\",\"reactions\":[$rx_json]}"
 }
 
 pub fn encode_ack(a: AckPacket) -> str {
@@ -348,6 +400,14 @@ pub fn encode_seen(s: SeenPacket) -> str {
     let mid = json_escape(s.msg_id)
     let fid = json_escape(s.from_id)
     "{\"type\":\"seen\",\"msg_id\":\"$mid\",\"from_id\":\"$fid\"}\n"
+}
+
+pub fn encode_reaction(r: ReactionPacket) -> str {
+    let mid = json_escape(r.msg_id)
+    let fid = json_escape(r.from_id)
+    let fnm = json_escape(r.from_name)
+    let em = json_escape(r.emoji)
+    "{\"type\":\"react\",\"msg_id\":\"$mid\",\"from_id\":\"$fid\",\"from_name\":\"$fnm\",\"emoji\":\"$em\",\"ts\":${r.ts}}\n"
 }
 
 pub fn decode_wire_packet(line: str) -> WirePacket fails { LanError } {
@@ -371,6 +431,7 @@ pub fn decode_wire_packet(line: str) -> WirePacket fails { LanError } {
                 name: json_str_field(val, "name"),
                 tcp_port: port,
                 ts: json_i64_field(val, "ts"),
+                latest_ver: clip_utf8(json_str_field(val, "latest_ver"), 24),
             },
         }
     }
@@ -405,6 +466,7 @@ pub fn decode_wire_packet(line: str) -> WirePacket fails { LanError } {
                 reply_to_id: json_str_field(val, "reply_to_id"),
                 reply_to_name: json_str_field(val, "reply_to_name"),
                 reply_to_text: clip_utf8(json_str_field(val, "reply_to_text"), 140),
+                reactions: [],
             },
         }
     }
@@ -431,6 +493,22 @@ pub fn decode_wire_packet(line: str) -> WirePacket fails { LanError } {
             pkt: SeenPacket {
                 msg_id: move mid,
                 from_id: move fid,
+            },
+        }
+    }
+    if typ == "react" {
+        let mid = json_str_field(val, "msg_id")
+        let fid = json_str_field(val, "from_id")
+        if mid.is_empty() || fid.is_empty() {
+            fail make_err("incomplete react packet")
+        }
+        return .React {
+            pkt: ReactionPacket {
+                msg_id: move mid,
+                from_id: move fid,
+                from_name: json_str_field(val, "from_name"),
+                emoji: clip_utf8(json_str_field(val, "emoji"), 16),
+                ts: json_i64_field(val, "ts"),
             },
         }
     }
@@ -495,6 +573,24 @@ pub fn decode_msg_record(line: str) -> ChatMessage fails { LanError } {
     let seq_i = json_i64_field(val, "seq")
     let sz_i = json_i64_field(val, "file_size")
     let k_raw = json_str_field(val, "kind")
+    let reactions: Vec<ReactionEntry> = []
+    if val.get_view("reactions") is .Some(rarr) {
+        if rarr.is_array() {
+            for i in 0u64..rarr.len() {
+                if rarr.at_view(i) is .Some(rit) {
+                    let rfid = json_str_field(rit, "from_id")
+                    let rem = json_str_field(rit, "emoji")
+                    if !rfid.is_empty() && !rem.is_empty() {
+                        reactions.push(ReactionEntry {
+                            from_id: rfid,
+                            from_name: json_str_field(rit, "from_name"),
+                            emoji: rem,
+                        })
+                    }
+                }
+            }
+        }
+    }
     ChatMessage {
         seq: if seq_i < 0 { 0 } else { seq_i.to_u64() },
         id: json_str_field(val, "id"),
@@ -514,6 +610,7 @@ pub fn decode_msg_record(line: str) -> ChatMessage fails { LanError } {
         reply_to_id: json_str_field(val, "reply_to_id"),
         reply_to_name: json_str_field(val, "reply_to_name"),
         reply_to_text: json_str_field(val, "reply_to_text"),
+        reactions: move reactions,
     }
 }
 

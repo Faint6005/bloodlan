@@ -1,8 +1,8 @@
-namespace lanmsg
+namespace bloodlan
 
 priv fn print_help() needs { std.sys.Stdio } {
     let txt = """
-Usage: lanmsg <command> [OPTIONS]
+Usage: bloodlan <command> [OPTIONS]
 
 LAN Wi-Fi peer-to-peer messenger (plain LAN, no encryption).
 
@@ -29,7 +29,7 @@ Options:
   --audio-port PORT UDP voice call port (default: tcp_port + 2)
   --no-audio-udp    Signal voice calls only (let host app handle UDP audio)
   --bind-http IP    HTTP bind address (default: 127.0.0.1)
-  --data-dir DIR    Data/history directory (default: ~/.local/share/lanmsg)
+  --data-dir DIR    Data/history directory (default: ~/.local/share/bloodlan)
   --peer HOST:PORT  Add a manual peer (repeatable)
   --to ID|all       Message target for send/log (default: all)
   --no-notify       Disable notify-send desktop popups
@@ -44,7 +44,7 @@ priv fn http_client_req(http_port: u16, method: str, path: str, body: str) -> st
     let addr = std.sys.SocketAddr.V4 { ip: ip, port: http_port }
     let timeout = std.os.Timespec { sec: 2, nsec: 0 }
     let fd = std.sys.Net.connect(addr, .Some(timeout)) catch {
-        std.sys.IoError { .. } => fail make_err("lanmsg daemon is not running on 127.0.0.1:$http_port (try `lanmsg start`)"),
+        std.sys.IoError { .. } => fail make_err("bloodlan daemon is not running on 127.0.0.1:$http_port (try `bloodlan start`)"),
     }
     let req = if body.is_empty() {
         "$method $path HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
@@ -94,7 +94,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
         return 0
     }
     if cmd == "-V" || cmd == "--version" || cmd == "version" {
-        let _ = try std.sys.Stdio.write_out("lanmsg $VERSION\n")
+        let _ = try std.sys.Stdio.write_out("bloodlan $VERSION\n")
         return 0
     }
 
@@ -186,7 +186,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
     if cmd == "start" {
         let _ = try std.sys.Fs.make_dir_all(data_dir)
         let log_path = std.path.join(data_dir, "daemon.log")
-        let exe = (try std.sys.Process.self_path()).ok() ?? "lanmsg"
+        let exe = (try std.sys.Process.self_path()).ok() ?? "bloodlan"
         let extra = ""
         if name is .Some(n) {
             extra.push(" --name '$n'")
@@ -211,14 +211,14 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
         let st_body = http_client_req(http_port, "GET", "/api/status", "") catch {
             LanError { message } => { std.sys.Stdio.eprintln("Error: $message"); return 1 },
         }
-        let _ = try std.sys.Stdio.write_out("Started lanmsg in background.\nWeb UI: http://$http_bind:$http_port/\nStatus: $st_body\n")
+        let _ = try std.sys.Stdio.write_out("Started bloodlan in background.\nWeb UI: http://$http_bind:$http_port/\nStatus: $st_body\n")
         return 0
     }
     if cmd == "stop" {
         let body = http_client_req(http_port, "POST", "/api/stop", "{}") catch {
             LanError { message } => { std.sys.Stdio.eprintln("Error: $message"); return 1 },
         }
-        let _ = try std.sys.Stdio.write_out("Stopped lanmsg daemon ($body)\n")
+        let _ = try std.sys.Stdio.write_out("Stopped bloodlan daemon ($body)\n")
         return 0
     }
     if cmd == "status" {
@@ -237,7 +237,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
     }
     if cmd == "send" {
         if rest.is_empty() {
-            std.sys.Stdio.eprintln("Error: usage: lanmsg send [--to ID|all] MESSAGE...")
+            std.sys.Stdio.eprintln("Error: usage: bloodlan send [--to ID|all] MESSAGE...")
             return 2
         }
         let text = std.text.join(rest, " ")
@@ -258,7 +258,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
     }
     if cmd == "call" {
         if target == "all" || target.is_empty() {
-            std.sys.Stdio.eprintln("Error: usage: lanmsg call --to PEER_ID")
+            std.sys.Stdio.eprintln("Error: usage: bloodlan call --to PEER_ID")
             return 2
         }
         let payload = "{\"to\":\"${json_escape(target)}\"}"
@@ -297,11 +297,11 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
         let home = std.sys.Env.var("HOME") ?? "."
         let unit_dir = std.path.join(home, ".config/systemd/user")
         let _ = try std.sys.Fs.make_dir_all(unit_dir)
-        let unit_path = std.path.join(unit_dir, "lanmsg.service")
-        let exe = (try std.sys.Process.self_path()).ok() ?? "$home/.local/bin/lanmsg"
+        let unit_path = std.path.join(unit_dir, "bloodlan.service")
+        let exe = (try std.sys.Process.self_path()).ok() ?? "$home/.local/bin/bloodlan"
         let unit = """
 [Unit]
-Description=lanmsg LAN Wi-Fi messenger daemon
+Description=bloodlan LAN Wi-Fi messenger daemon
 After=network-online.target
 
 [Service]
@@ -316,7 +316,7 @@ WantedBy=default.target
         std.sys.write_text(unit_path, unit) catch {
             std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Error: failed to write $unit_path"); return 1 },
         }
-        let _ = try std.sys.Stdio.write_out("Wrote $unit_path\nEnable with: systemctl --user enable --now lanmsg\n")
+        let _ = try std.sys.Stdio.write_out("Wrote $unit_path\nEnable with: systemctl --user enable --now bloodlan\n")
         return 0
     }
     std.sys.Stdio.eprintln("Unknown command: $cmd (try --help)")

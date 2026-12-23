@@ -1,4 +1,4 @@
-package dev.lanmsg
+package dev.bloodlan
 
 import android.Manifest
 import android.app.Activity
@@ -141,6 +141,17 @@ class MainActivity : Activity() {
     private var activeDialog: Dialog? = null
     private var isForeground: Boolean = true
     private var myDeviceName: String = Build.MODEL ?: "Android"
+    private var myDeviceId: String = ""
+    private val appVersion = "0.5.0"
+    private var updateAvailableVer: String = ""
+    private var updateAvailableUrl: String = ""
+    private var updateDismissed = false
+    private var updateCheckedThisRun = false
+    private var peerUpdateBanner: LinearLayout? = null
+    private val linkPreviewCache = HashMap<String, JSONObject>()
+    private val linkPreviewTried = HashSet<String>()
+    private val linkExec = Executors.newSingleThreadExecutor()
+    private val quickEmojis = listOf("❤️", "😂", "😮", "😢", "🙏", "👍")
     private var msgsDirty = false
     private var recStartedMs = 0L
     private var recTimerLabel: TextView? = null
@@ -207,8 +218,8 @@ class MainActivity : Activity() {
         val missing = perms.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         if (missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), 1001)
 
-        // Avoid starting microphone FGS before permission is granted; LanmsgService guards it too.
-        runCatching { startForegroundService(Intent(this, LanmsgService::class.java)) }
+        // Avoid starting microphone FGS before permission is granted; BloodlanService guards it too.
+        runCatching { startForegroundService(Intent(this, BloodlanService::class.java)) }
 
         if (Build.VERSION.SDK_INT >= 33) {
             backCallback = OnBackInvokedCallback {
@@ -261,6 +272,7 @@ class MainActivity : Activity() {
 
         setContentView(outer)
         mountPeerListScreen()
+        maybeShowWhatsNew()
         schedulePoll()
     }
 
@@ -299,7 +311,7 @@ class MainActivity : Activity() {
         activeVideoView = null
         msgsDirty = false
         selectedPeerId = null
-        LanmsgService.activeChatPeer = null
+        BloodlanService.activeChatPeer = null
         clearChatRefs()
         lastPeersSig = ""
         mountPeerListScreen()
@@ -336,12 +348,12 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         isForeground = true
-        LanmsgService.activeChatPeer = selectedPeerId
+        BloodlanService.activeChatPeer = selectedPeerId
     }
 
     override fun onPause() {
         isForeground = false
-        LanmsgService.activeChatPeer = null
+        BloodlanService.activeChatPeer = null
         runCatching { activeVideoView?.pause() }
         if (player?.isPlaying == true) {
             stopPlayback()
@@ -352,11 +364,12 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         polling = false
         recording.set(false)
-        LanmsgService.activeChatPeer = null
+        BloodlanService.activeChatPeer = null
         activeDialog?.dismiss()
         activeDialog = null
         stopPlayback()
         unregisterBackForChat()
+        linkExec.shutdownNow()
         bgExec.shutdownNow()
         super.onDestroy()
     }
@@ -368,7 +381,7 @@ class MainActivity : Activity() {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == 1001) {
-            runCatching { startForegroundService(Intent(this, LanmsgService::class.java)) }
+            runCatching { startForegroundService(Intent(this, BloodlanService::class.java)) }
         }
     }
 
@@ -381,6 +394,8 @@ class MainActivity : Activity() {
                 val msgs = JSONObject(httpGet("/api/messages")).optJSONArray("messages") ?: JSONArray()
                 val call = JSONObject(httpGet("/api/call/status"))
                 val myName = statusObj.optString("name", myDeviceName)
+                val myId = statusObj.optString("id", myDeviceId)
+                val gossipVer = statusObj.optString("known_latest_ver", "")
                 val msig = buildMsgsSig(selectedPeerId, msgs)
                 val psig = buildPeersSig(peers, msgs)
                 val phase = call.optString("phase", "idle")
@@ -390,6 +405,16 @@ class MainActivity : Activity() {
                 }
                 ui.post {
                     if (myName.isNotEmpty()) myDeviceName = myName
+                    if (myId.isNotEmpty()) myDeviceId = myId
+                    if (gossipVer.isNotEmpty() && isVerNewer(gossipVer, appVersion) && updateAvailableVer.isEmpty()) {
+                        updateAvailableVer = gossipVer
+                        updateAvailableUrl = "https://github.com/Faint6005/bloodlan/releases/latest"
+                        updatePeerUpdateBanner()
+                    }
+                    if (!updateCheckedThisRun) {
+                        updateCheckedThisRun = true
+                        maybeCheckUpdateMorning()
+                    }
                     peersJson = peers
                     msgsJson = msgs
                     callJson = call
@@ -437,13 +462,21 @@ class MainActivity : Activity() {
     }
 
     private fun buildMsgsSig(peerId: String?, msgs: JSONArray): String {
-        val sb = StringBuilder(peerId ?: "").append('|')
+        val sb = StringBuilder(peerId ?: "").append('|').append(linkPreviewCache.size).append('|')
         for (i in 0 until msgs.length()) {
             val m = msgs.getJSONObject(i)
             sb.append(m.optLong("seq")).append(':')
                 .append(if (m.optBoolean("acked")) '1' else '0')
                 .append(if (m.optBoolean("seen")) '1' else '0')
-                .append(',')
+                .append(':')
+            val rx = m.optJSONArray("reactions")
+            if (rx != null) {
+                for (ri in 0 until rx.length()) {
+                    val ro = rx.optJSONObject(ri) ?: continue
+                    sb.append(ro.optString("from_id")).append('=').append(ro.optString("emoji")).append('|')
+                }
+            }
+            sb.append(',')
         }
         return sb.toString()
     }
@@ -671,7 +704,7 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(8) }
         })
         bar.addView(iconButton(R.drawable.ic_open_in_new, cContainerHigh, cOnSurface, "Open in default app", 48) {
-            LanmsgFileProvider.openInApp(this, stored, fileName, mime)
+            BloodlanFileProvider.openInApp(this, stored, fileName, mime)
         })
         wrap.addView(bar)
         val img = ImageView(this).apply {
@@ -686,7 +719,7 @@ class MainActivity : Activity() {
             setTextColor(Color.parseColor(cOnVariant))
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         }
-        val f = File(File(filesDir, "lanmsg/files"), stored)
+        val f = File(File(filesDir, "bloodlan/files"), stored)
         bgExec.execute {
             val bmp = runCatching {
                 if (f.exists()) {
@@ -743,13 +776,13 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(8) }
         })
         bar.addView(iconButton(R.drawable.ic_open_in_new, cContainerHigh, cOnSurface, "Open in default app", 48) {
-            LanmsgFileProvider.openInApp(this, stored, fileName, mime)
+            BloodlanFileProvider.openInApp(this, stored, fileName, mime)
         })
         wrap.addView(bar)
         val stage = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         }
-        val uri = LanmsgFileProvider.uriFor(stored)
+        val uri = BloodlanFileProvider.uriFor(stored)
         val vv = VideoView(this).apply {
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER)
             val mc = MediaController(this@MainActivity)
@@ -817,16 +850,329 @@ class MainActivity : Activity() {
         val stored = m.optString("stored_name", "")
         val fileName = m.optString("file_name", "file")
         val mime = m.optString("mime", "")
+        val msgId = m.optString("id", "")
+        val peerId = selectedPeerId ?: "all"
+        activeDialog?.dismiss()
+        val dlg = Dialog(this)
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dlg.window?.setBackgroundDrawable(roundedBg(cContainerLow, 22f, cOutline))
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg(cContainerLow, 22f, cOutline)
+            setPadding(dp(14), dp(14), dp(14), dp(12))
+            minimumWidth = dp(290)
+        }
+        // Instagram / WhatsApp-style quick emoji reaction bar (6 evenly spaced 48dp cells).
+        if (msgId.isNotEmpty()) {
+            val rxBar = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                background = roundedBg(cContainer, 999f, cOutline)
+                setPadding(dp(4), dp(2), dp(4), dp(2))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { bottomMargin = dp(10) }
+            }
+            for (em in quickEmojis) {
+                rxBar.addView(TextView(this).apply {
+                    text = em
+                    textSize = 22f
+                    gravity = Gravity.CENTER
+                    contentDescription = "React with $em"
+                    layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
+                    background = maskedRipple(roundedBg(cContainer, 999f))
+                    setOnClickListener {
+                        dlg.dismiss()
+                        toggleReaction(peerId, msgId, em)
+                    }
+                })
+            }
+            box.addView(rxBar)
+        }
         val actions = mutableListOf<Pair<String, () -> Unit>>("Reply" to { startReplyTo(m) })
         if (kind == "text") {
             actions.add("Copy text" to { copyText("message", m.optString("text", "")) })
         } else {
             actions.add("Copy filename" to { copyText("filename", fileName) })
             if (stored.isNotEmpty()) {
-                actions.add("Open in default app" to { LanmsgFileProvider.openInApp(this, stored, fileName, mime) })
+                actions.add("Open in default app" to { BloodlanFileProvider.openInApp(this, stored, fileName, mime) })
             }
         }
-        showDarkActionSheet("Message options", actions)
+        for ((label, fn) in actions) {
+            box.addView(flatButton(label, cContainerHigh, cOnSurface, 14f, label, 180, 48) {
+                dlg.dismiss()
+                fn()
+            }.apply {
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                setPadding(dp(16), 0, dp(16), 0)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    dp(48),
+                ).apply { bottomMargin = dp(6) }
+            })
+        }
+        dlg.setContentView(box)
+        dlg.setOnDismissListener { if (activeDialog === dlg) activeDialog = null }
+        activeDialog = dlg
+        dlg.show()
+    }
+
+    private fun toggleReaction(peerId: String, msgId: String, emoji: String) {
+        bgExec.execute {
+            runCatching {
+                httpPost("/api/react", JSONObject().put("to", peerId).put("msg_id", msgId).put("emoji", emoji))
+            }
+            ui.post { lastMsgsSig = "" }
+        }
+    }
+
+    private fun isVerNewer(cand: String, cur: String): Boolean {
+        val cp = cand.trim().trimStart('v', 'V').split(".")
+        val bp = cur.trim().trimStart('v', 'V').split(".")
+        for (i in 0 until 3) {
+            val a = cp.getOrNull(i)?.toIntOrNull() ?: 0
+            val b = bp.getOrNull(i)?.toIntOrNull() ?: 0
+            if (a > b) return true
+            if (a < b) return false
+        }
+        return false
+    }
+
+    private fun maybeShowWhatsNew() {
+        val prefs = getSharedPreferences("bloodlan_prefs", MODE_PRIVATE)
+        if (prefs.getString("last_seen_version", "") == appVersion) return
+        activeDialog?.dismiss()
+        val dlg = Dialog(this)
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dlg.window?.setBackgroundDrawable(roundedBg(cContainerLow, 22f, cOutline))
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg(cContainerLow, 22f, cOutline)
+            setPadding(dp(20), dp(18), dp(20), dp(16))
+            minimumWidth = dp(290)
+        }
+        box.addView(TextView(this).apply {
+            text = "What's new in v$appVersion"
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(cOnSurface))
+            setPadding(0, 0, 0, dp(10))
+        })
+        val notes = listOf(
+            "• Renamed to Bloodlan with a new crimson icon on Android and Linux.",
+            "• Message reactions: long-press any message to react with an emoji.",
+            "• Link previews: shared website links show a card with the page image.",
+            "• Update alerts: checks once on open and each morning (plus LAN gossip).",
+            "• Plain-language summary shown once after every update.",
+        )
+        for (line in notes) {
+            box.addView(TextView(this).apply {
+                text = line
+                textSize = 13.5f
+                setTextColor(Color.parseColor(cOnVariant))
+                setPadding(0, 0, 0, dp(6))
+            })
+        }
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            setPadding(0, dp(10), 0, 0)
+        }
+        row.addView(flatButton("Got it", cPrimary, cOnPrimary, 16f, "Dismiss changelog", 88, 48) {
+            prefs.edit().putString("last_seen_version", appVersion).apply()
+            dlg.dismiss()
+        })
+        box.addView(row)
+        dlg.setContentView(box)
+        dlg.setOnDismissListener { if (activeDialog === dlg) activeDialog = null }
+        activeDialog = dlg
+        dlg.show()
+    }
+
+    private fun maybeCheckUpdateMorning() {
+        val prefs = getSharedPreferences("bloodlan_prefs", MODE_PRIVATE)
+        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        if (prefs.getString("last_update_check_day", "") == today) return
+        val prevEtag = prefs.getString("update_etag", "") ?: ""
+        linkExec.execute {
+            var conn: HttpURLConnection? = null
+            try {
+                conn = URL("https://api.github.com/repos/Faint6005/bloodlan/releases/latest").openConnection() as HttpURLConnection
+                conn.connectTimeout = 4000
+                conn.readTimeout = 4000
+                conn.setRequestProperty("Accept", "application/vnd.github+json")
+                conn.setRequestProperty("User-Agent", "bloodlan-updater")
+                if (prevEtag.isNotEmpty()) conn.setRequestProperty("If-None-Match", prevEtag)
+                val code = conn.responseCode
+                if (code == 200 || code == 304) {
+                    prefs.edit().putString("last_update_check_day", today).apply()
+                }
+                if (code == 200) {
+                    val etag = conn.getHeaderField("ETag") ?: ""
+                    if (etag.isNotEmpty()) prefs.edit().putString("update_etag", etag).apply()
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    val d = JSONObject(body)
+                    val tag = d.optString("tag_name", "").trim().trimStart('v', 'V')
+                    var dlUrl = d.optString("html_url", "https://github.com/Faint6005/bloodlan/releases/latest")
+                    val assets = d.optJSONArray("assets")
+                    if (assets != null) {
+                        for (i in 0 until assets.length()) {
+                            val u = assets.optJSONObject(i)?.optString("browser_download_url", "") ?: ""
+                            if (u.endsWith(".apk")) { dlUrl = u; break }
+                        }
+                    }
+                    if (tag.isNotEmpty() && isVerNewer(tag, appVersion)) {
+                        ui.post {
+                            updateAvailableVer = tag
+                            updateAvailableUrl = dlUrl
+                            updatePeerUpdateBanner()
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                conn?.disconnect()
+            }
+        }
+    }
+
+    private fun updatePeerUpdateBanner() {
+        val banner = peerUpdateBanner ?: return
+        banner.removeAllViews()
+        if (updateAvailableVer.isEmpty() || updateDismissed) {
+            banner.visibility = View.GONE
+            return
+        }
+        banner.visibility = View.VISIBLE
+        banner.addView(TextView(this).apply {
+            text = "Update available: v$updateAvailableVer"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setTextColor(Color.parseColor("#F0E8FF"))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        banner.addView(flatButton("Update", cPrimary, cOnPrimary, 16f, "Download update", 72, 48) {
+            val u = updateAvailableUrl.ifEmpty { "https://github.com/Faint6005/bloodlan/releases/latest" }
+            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u))) }
+                .onFailure { Toast.makeText(this, "Could not open browser", Toast.LENGTH_SHORT).show() }
+        })
+        banner.addView(iconButton(R.drawable.ic_close, "#2C2047", "#D6C4FB", "Dismiss update banner", 48) {
+            updateDismissed = true
+            banner.visibility = View.GONE
+        })
+    }
+
+    private fun openSafeConnection(startUrl: String, userAgent: String): Pair<HttpURLConnection, String>? {
+        var cur = startUrl
+        for (hop in 0 until 4) {
+            if (!isSafeExternalUrl(cur)) return null
+            val c = URL(cur).openConnection() as HttpURLConnection
+            c.connectTimeout = 4000
+            c.readTimeout = 4000
+            c.instanceFollowRedirects = false
+            c.setRequestProperty("User-Agent", userAgent)
+            val code = c.responseCode
+            if (code in listOf(301, 302, 303, 307, 308)) {
+                val loc = c.getHeaderField("Location")
+                c.disconnect()
+                if (loc.isNullOrBlank()) return null
+                cur = URL(URL(cur), loc).toString()
+                continue
+            }
+            return if (code in 200..299) c to cur else { c.disconnect(); null }
+        }
+        return null
+    }
+
+    private fun fetchLinkPreviewAsync(url: String) {
+        if (linkPreviewTried.contains(url)) return
+        linkPreviewTried.add(url)
+        linkExec.execute {
+            var conn: HttpURLConnection? = null
+            try {
+                val pair = openSafeConnection(url, "Mozilla/5.0 bloodlan-preview") ?: return@execute
+                conn = pair.first
+                val finalUrl = pair.second
+                val ct = conn.contentType?.lowercase(Locale.US) ?: ""
+                if (!ct.contains("html") && !ct.contains("text/")) return@execute
+                val bytes = ByteArrayOutputStream()
+                conn.inputStream.use { ins ->
+                    val buf = ByteArray(8192)
+                    while (bytes.size() < 262144) {
+                        val n = ins.read(buf)
+                        if (n <= 0) break
+                        bytes.write(buf, 0, n)
+                    }
+                }
+                val html = bytes.toString("UTF-8")
+                fun meta(vararg names: String): String {
+                    for (n in names) {
+                        val p1 = Regex("""<meta[^>]+(?:property|name)\s*=\s*["']${Regex.escape(n)}["'][^>]+content\s*=\s*["']([^"']+)["']""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+                        val p2 = Regex("""<meta[^>]+content\s*=\s*["']([^"']+)["'][^>]+(?:property|name)\s*=\s*["']${Regex.escape(n)}["']""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+                        val m = p1.find(html) ?: p2.find(html)
+                        if (m != null) return android.text.Html.fromHtml(m.groupValues[1], android.text.Html.FROM_HTML_MODE_LEGACY).toString().trim()
+                    }
+                    return ""
+                }
+                var title = meta("og:title", "twitter:title")
+                if (title.isEmpty()) {
+                    val tm = Regex("""<title[^>]*>(.*?)</title>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)).find(html)
+                    if (tm != null) title = android.text.Html.fromHtml(tm.groupValues[1], android.text.Html.FROM_HTML_MODE_LEGACY).toString().replace(Regex("\\s+"), " ").trim()
+                }
+                val desc = meta("og:description", "twitter:description", "description")
+                val site = meta("og:site_name").ifEmpty { URL(finalUrl).host ?: "" }
+                val imgRaw = meta("og:image", "twitter:image")
+                var imgPath = ""
+                if (imgRaw.isNotEmpty()) {
+                    val imgUrl = URL(URL(finalUrl), imgRaw).toString()
+                    var ic: HttpURLConnection? = null
+                    try {
+                        val ipair = openSafeConnection(imgUrl, "Mozilla/5.0")
+                        if (ipair != null) {
+                            ic = ipair.first
+                            val ib = ByteArrayOutputStream()
+                            ic.inputStream.use { ins ->
+                                val buf = ByteArray(8192)
+                                while (ib.size() < 2_097_152) {
+                                    val n = ins.read(buf)
+                                    if (n <= 0) break
+                                    ib.write(buf, 0, n)
+                                }
+                            }
+                            val bmp = decodeDownsampled(ib.toByteArray(), dp(240), dp(140))
+                            if (bmp != null) {
+                                val dir = File(cacheDir, "link_previews").apply { mkdirs() }
+                                val f = File(dir, "${imgUrl.hashCode().toUInt()}.jpg")
+                                FileOutputStream(f).use { bmp.compress(Bitmap.CompressFormat.JPEG, 82, it) }
+                                imgPath = f.absolutePath
+                                imgCache.put("preview:$imgPath", bmp)
+                            }
+                        }
+                    } catch (_: Exception) {
+                    } finally {
+                        ic?.disconnect()
+                    }
+                }
+                if (title.isNotEmpty() || desc.isNotEmpty() || imgPath.isNotEmpty()) {
+                    val obj = JSONObject()
+                        .put("url", url)
+                        .put("site", site.take(48))
+                        .put("title", title.take(120))
+                        .put("description", desc.take(180))
+                        .put("image_path", imgPath)
+                    ui.post {
+                        linkPreviewCache[url] = obj
+                        lastMsgsSig = ""
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                conn?.disconnect()
+            }
+        }
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
@@ -970,7 +1316,7 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         titleCol.addView(TextView(this).apply {
-            text = "lanmsg"
+            text = "Bloodlan"
             textSize = 21f
             setTextColor(Color.parseColor(cOnSurface))
             typeface = Typeface.DEFAULT_BOLD
@@ -1024,6 +1370,16 @@ class MainActivity : Activity() {
         }
         root.addView(peerCallBanner)
         updatePeerCallBanner()
+
+        peerUpdateBanner = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor("#2C2047"))
+            setPadding(dp(14), dp(6), dp(8), dp(6))
+            visibility = View.GONE
+        }
+        root.addView(peerUpdateBanner)
+        updatePeerUpdateBanner()
 
         val scroll = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
@@ -1085,11 +1441,11 @@ class MainActivity : Activity() {
     }
 
     private fun toggleSpeaker() {
-        val next = !LanmsgService.speakerOn
-        LanmsgService.speakerOn = next
-        val svc = Intent(this, LanmsgService::class.java).apply {
-            action = LanmsgService.ACTION_SET_SPEAKER
-            putExtra(LanmsgService.EXTRA_SPEAKER, next)
+        val next = !BloodlanService.speakerOn
+        BloodlanService.speakerOn = next
+        val svc = Intent(this, BloodlanService::class.java).apply {
+            action = BloodlanService.ACTION_SET_SPEAKER
+            putExtra(BloodlanService.EXTRA_SPEAKER, next)
         }
         runCatching { startForegroundService(svc) }
         updateChatCallBanner()
@@ -1112,7 +1468,7 @@ class MainActivity : Activity() {
             return
         }
         banner.visibility = View.VISIBLE
-        val spkOn = LanmsgService.speakerOn
+        val spkOn = BloodlanService.speakerOn
         val route = if (spkOn) "Speaker" else "Earpiece"
         banner.addView(TextView(this).apply {
             text = when (phase) {
@@ -1277,7 +1633,7 @@ class MainActivity : Activity() {
 
     private fun mountChatScaffold() {
         val peerId = selectedPeerId ?: return mountPeerListScreen()
-        LanmsgService.activeChatPeer = peerId
+        BloodlanService.activeChatPeer = peerId
         registerBackForChat()
         root.removeAllViews()
 
@@ -1577,7 +1933,7 @@ class MainActivity : Activity() {
             return
         }
         banner.visibility = View.VISIBLE
-        val spkOn = LanmsgService.speakerOn
+        val spkOn = BloodlanService.speakerOn
         val route = if (spkOn) "Speaker" else "Earpiece"
         chatCallLabel?.text = when (phase) {
             "ringing" -> "Incoming call from ${callJson.optString("peer_name")}"
@@ -1923,7 +2279,7 @@ class MainActivity : Activity() {
                 } else {
                     bgExec.execute {
                         runCatching {
-                            val localFile = File(File(filesDir, "lanmsg/files"), stored)
+                            val localFile = File(File(filesDir, "bloodlan/files"), stored)
                             val bmp = if (localFile.exists()) {
                                 decodeDownsampledFile(localFile.absolutePath, dp(236), dp(176))
                             } else {
@@ -1971,7 +2327,7 @@ class MainActivity : Activity() {
                 })
                 vCard.addView(vCol)
                 vCard.addView(iconButton(R.drawable.ic_open_in_new, cContainerHigh, cOnSurface, "Open video externally", 48) {
-                    LanmsgFileProvider.openInApp(this, stored, fileName, mime)
+                    BloodlanFileProvider.openInApp(this, stored, fileName, mime)
                 })
                 bubble.addView(vCard)
                 bubble.setOnClickListener { showVideoViewer(stored, fileName, mime) }
@@ -2045,7 +2401,7 @@ class MainActivity : Activity() {
                 audioRow.addView(mid)
                 if (!isVn) {
                     audioRow.addView(iconButton(R.drawable.ic_open_in_new, btnBg, btnFg, "Open audio in default app", 48) {
-                        LanmsgFileProvider.openInApp(this, stored, fileName, mime)
+                        BloodlanFileProvider.openInApp(this, stored, fileName, mime)
                     })
                 }
                 bubble.addView(audioRow)
@@ -2091,7 +2447,7 @@ class MainActivity : Activity() {
                 frow.addView(fCol)
                 bubble.addView(frow)
                 bubble.setOnClickListener {
-                    LanmsgFileProvider.openInApp(this, stored, fileName, mime)
+                    BloodlanFileProvider.openInApp(this, stored, fileName, mime)
                 }
             }
             else -> {
@@ -2143,6 +2499,76 @@ class MainActivity : Activity() {
                     })
                 }
                 bubble.setOnClickListener { showMessageActions(m) }
+                // Rich link preview card (with cached website image).
+                val foundUrl = extractFirstUrl(textBody)
+                if (foundUrl != null) {
+                    val pv = linkPreviewCache[foundUrl]
+                    if (pv != null) {
+                        val card = LinearLayout(this).apply {
+                            orientation = LinearLayout.VERTICAL
+                            background = maskedRipple(roundedBg("#18151F", 12f, "#322C40"))
+                            setPadding(dp(6), dp(6), dp(6), dp(8))
+                            layoutParams = LinearLayout.LayoutParams(
+                                (maxBubbleW - dp(24)).coerceIn(dp(180), dp(250)),
+                                ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ).apply { topMargin = dp(6) }
+                            setOnClickListener {
+                                runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(foundUrl))) }
+                                    .onFailure { Toast.makeText(this@MainActivity, "Could not open link", Toast.LENGTH_SHORT).show() }
+                            }
+                        }
+                        val imgPath = pv.optString("image_path", "")
+                        if (imgPath.isNotEmpty()) {
+                            val bmp = imgCache.get("preview:$imgPath") ?: runCatching { decodeDownsampledFile(imgPath, dp(240), dp(140)) }.getOrNull()
+                            if (bmp != null) {
+                                imgCache.put("preview:$imgPath", bmp)
+                                val iv = ImageView(this).apply {
+                                    setImageBitmap(bmp)
+                                    scaleType = ImageView.ScaleType.CENTER_CROP
+                                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(130)).apply { bottomMargin = dp(6) }
+                                }
+                                roundViewCorners(iv, 8f)
+                                card.addView(iv)
+                            }
+                        }
+                        val site = pv.optString("site", "")
+                        if (site.isNotEmpty()) {
+                            card.addView(TextView(this).apply {
+                                text = site
+                                textSize = 10.5f
+                                typeface = Typeface.DEFAULT_BOLD
+                                setTextColor(Color.parseColor(cPrimary))
+                                setPadding(dp(4), 0, dp(4), dp(2))
+                            })
+                        }
+                        val title = pv.optString("title", "")
+                        if (title.isNotEmpty()) {
+                            card.addView(TextView(this).apply {
+                                text = title
+                                textSize = 12.5f
+                                typeface = Typeface.DEFAULT_BOLD
+                                maxLines = 2
+                                ellipsize = android.text.TextUtils.TruncateAt.END
+                                setTextColor(Color.parseColor("#F0ECF8"))
+                                setPadding(dp(4), 0, dp(4), dp(2))
+                            })
+                        }
+                        val desc = pv.optString("description", "")
+                        if (desc.isNotEmpty()) {
+                            card.addView(TextView(this).apply {
+                                text = desc
+                                textSize = 11f
+                                maxLines = 2
+                                ellipsize = android.text.TextUtils.TruncateAt.END
+                                setTextColor(Color.parseColor(cOnVariant))
+                                setPadding(dp(4), 0, dp(4), 0)
+                            })
+                        }
+                        bubble.addView(card)
+                    } else {
+                        fetchLinkPreviewAsync(foundUrl)
+                    }
+                }
             }
         }
 
@@ -2171,11 +2597,99 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER_VERTICAL
             }
         }
+        val bubbleWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+        }
+        bubbleWrap.addView(bubble)
+        val rxArr = m.optJSONArray("reactions")
+        if (rxArr != null && rxArr.length() > 0) {
+            val peerId = selectedPeerId ?: "all"
+            val msgId = m.optString("id", "")
+            val counts = LinkedHashMap<String, Int>()
+            val mineSet = HashSet<String>()
+            for (ri in 0 until rxArr.length()) {
+                val rObj = rxArr.optJSONObject(ri) ?: continue
+                val em = rObj.optString("emoji", "")
+                if (em.isEmpty()) continue
+                counts[em] = (counts[em] ?: 0) + 1
+                if (rObj.optString("from_id", "") == myDeviceId) mineSet.add(em)
+            }
+            if (counts.isNotEmpty()) {
+                val rxCol = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply {
+                        topMargin = dp(2)
+                        gravity = if (outgoing) Gravity.END else Gravity.START
+                    }
+                }
+                var curRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = if (outgoing) Gravity.END else Gravity.START
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply {
+                        bottomMargin = dp(2)
+                        gravity = if (outgoing) Gravity.END else Gravity.START
+                    }
+                }
+                var rowCnt = 0
+                for ((em, cnt) in counts) {
+                    if (rowCnt == 4) {
+                        rxCol.addView(curRow)
+                        curRow = LinearLayout(this).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = if (outgoing) Gravity.END else Gravity.START
+                            layoutParams = LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.WRAP_CONTENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ).apply {
+                                bottomMargin = dp(2)
+                                gravity = if (outgoing) Gravity.END else Gravity.START
+                            }
+                        }
+                        rowCnt = 0
+                    }
+                    val mine = mineSet.contains(em)
+                    val tapWrap = FrameLayout(this).apply {
+                        minimumWidth = dp(40)
+                        minimumHeight = dp(36)
+                        setPadding(0, dp(2), dp(4), dp(2))
+                        setOnClickListener { toggleReaction(peerId, msgId, em) }
+                    }
+                    tapWrap.addView(TextView(this).apply {
+                        text = if (cnt > 1) "$em $cnt" else em
+                        textSize = 12f
+                        gravity = Gravity.CENTER
+                        setTextColor(Color.parseColor(if (mine) "#F4EEFF" else cOnSurface))
+                        background = maskedRipple(roundedBg(if (mine) "#3D2E62" else "#262230", 999f, if (mine) "#8958F2" else "#383246"))
+                        setPadding(dp(10), dp(4), dp(10), dp(4))
+                        layoutParams = FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            Gravity.CENTER,
+                        )
+                    })
+                    curRow.addView(tapWrap)
+                    rowCnt++
+                }
+                if (rowCnt > 0) rxCol.addView(curRow)
+                bubbleWrap.addView(rxCol)
+            }
+        }
+
         if (outgoing) {
             row.addView(replyQuick)
-            row.addView(bubble)
+            row.addView(bubbleWrap)
         } else {
-            row.addView(bubble)
+            row.addView(bubbleWrap)
             row.addView(replyQuick)
         }
         return row

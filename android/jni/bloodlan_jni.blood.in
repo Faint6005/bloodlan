@@ -1,12 +1,12 @@
-namespace lanmsg
+namespace bloodlan
 
 // C-ABI entrypoints for Android JNI (build via android/build-blood-android.sh
-// once ANDROID_NDK_HOME is installed). Keep in sync with LanmsgService.kt.
+// once ANDROID_NDK_HOME is installed). Keep in sync with BloodlanService.kt.
 //
 // Plain LAN messaging only (no encryption).
 
-@export("lanmsg_native_start")
-pub fn lanmsg_native_start(
+@export("bloodlan_native_start")
+pub fn bloodlan_native_start(
     data_dir: [u8],
     name: [u8],
     tcp_port: u16,
@@ -31,8 +31,8 @@ pub fn lanmsg_native_start(
     rc.to_i32()
 }
 
-@export("lanmsg_native_stop")
-pub fn lanmsg_native_stop(data_dir: [u8]) {
+@export("bloodlan_native_stop")
+pub fn bloodlan_native_stop(data_dir: [u8]) {
     let dd = bytes_to_str_lossy(data_dir)
     let stop_file = std.path.join(dd, "stop")
     provide { std.sys.SystemFs } {

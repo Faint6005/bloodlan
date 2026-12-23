@@ -1,4 +1,4 @@
-namespace lanmsg_gui
+namespace bloodlan_gui
 
 pub const GTK_WINDOW_TOPLEVEL: i32 = 0
 pub const GTK_WIN_POS_CENTER: i32 = 1

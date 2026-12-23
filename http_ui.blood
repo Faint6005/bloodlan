@@ -1,4 +1,4 @@
-namespace lanmsg
+namespace bloodlan
 
 pub struct HttpRequest {
     pub method: str,
@@ -124,7 +124,7 @@ pub fn web_ui_html() -> str {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>lanmsg</title>
+<title>bloodlan</title>
 <style>
   :root {
     --bg:#111318; --side:#171b22; --panel:#1b1f27; --hover:#252a35;
@@ -213,7 +213,7 @@ pub fn web_ui_html() -> str {
 <div class="app">
   <aside>
     <div class="side-top">
-      <div class="brand"><div class="logo">L</div>lanmsg</div>
+      <div class="brand"><div class="logo">L</div>bloodlan</div>
       <button class="btn-ghost" onclick="openFolder()" title="Open received files folder">Files</button>
     </div>
     <div class="me-sub">

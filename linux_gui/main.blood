@@ -1,4 +1,4 @@
-namespace lanmsg_gui
+namespace bloodlan_gui
 
 // Dark Material 3 Linux GUI in pure Blood (GTK3 + AppIndicator + GStreamer).
 // Narrow 250 px sidebar, directional 3px bubble tails, symbolic icons, smart scroll,
@@ -68,8 +68,18 @@ priv struct GuiApp {
     pub reply_to_name: str,
     pub reply_to_text: str,
     pub emoji_pop: std.ffi.MutPtr<u8>,
+    pub react_pop: Option<std.ffi.MutPtr<u8>>,
     pub viewer: Option<ViewerHandle>,
     pub rename_dlg: Option<RenameDialog>,
+    pub whats_new_win: Option<std.ffi.MutPtr<u8>>,
+    pub update_bar: std.ffi.MutPtr<u8>,
+    pub update_lbl: std.ffi.MutPtr<u8>,
+    pub update_url: str,
+    pub update_dismissed: bool,
+    pub update_checked_today: bool,
+    pub previews: Vec<LinkPreview>,
+    pub preview_tried: Vec<str>,
+    pub my_id: str,
     pub msg_scroll: std.ffi.MutPtr<u8>,
     pub msg_box: std.ffi.MutPtr<u8>,
     pub msg_entry: std.ffi.MutPtr<u8>,
@@ -219,6 +229,88 @@ priv fn file_ext_badge(file_name: str) -> (str, std.ffi.CStr) {
         c"file-badge"
     }
     (label, cls)
+}
+
+priv fn find_preview(app: GuiApp, url: str) -> Option<LinkPreview> {
+    for p in app.previews {
+        if p.url == url && p.ok {
+            return .Some(p.clone())
+        }
+    }
+    .None
+}
+
+priv fn preview_was_tried(app: GuiApp, url: str) -> bool {
+    for u in app.preview_tried {
+        if u == url {
+            return true
+        }
+    }
+    false
+}
+
+priv fn close_whats_new(mut app: GuiApp) needs { Gtk } {
+    if app.whats_new_win is .Some(w) {
+        Gtk.widget_destroy(w)
+        app.whats_new_win = .None
+    }
+}
+
+priv fn open_whats_new(mut app: GuiApp) needs { Gtk, GObj } {
+    close_whats_new(mut app)
+    let win = Gtk.window_new(GTK_WINDOW_TOPLEVEL)
+    Gtk.window_set_transient_for(win, app.window)
+    Gtk.window_set_modal(win, 1)
+    Gtk.window_set_position(win, GTK_WIN_POS_CENTER)
+    Gtk.window_set_default_size(win, 400, 260)
+    let _ = GObj.connect_raw(win, c"delete-event", app.fn_hide, .None, 0, 0)
+
+    let hdr = Gtk.header_bar_new()
+    Gtk.header_bar_set_show_close_button(hdr, 0)
+    provide { std.mem.Arena } {
+        Gtk.header_bar_set_title(hdr, cstr_of("What's new in v$APP_VERSION"))
+    }
+    let hdr_x = make_icon_button(c"window-close-symbolic", c"Close (Esc)", c"hdr-icon", "whats_new_ok", app.evq, app.fn_push)
+    Gtk.header_bar_pack_end(hdr, hdr_x)
+    Gtk.window_set_titlebar(win, hdr)
+
+    let waccel = Gtk.accel_group_new()
+    Gtk.window_add_accel_group(win, waccel)
+
+    let root = Gtk.box_new(GTK_ORIENTATION_VERTICAL, 10)
+    add_class(root, c"dialog-root")
+    let notes: Vec<str> = [
+        "• Renamed to Bloodlan with a new crimson icon on Linux and Android.",
+        "• Message reactions: react with an emoji like Instagram or WhatsApp.",
+        "• Link previews: shared website links show a card with the page image.",
+        "• Update alerts: checks once on open and each morning (plus LAN gossip).",
+        "• Plain-language changelog shown once after every update.",
+    ]
+    for line in notes {
+        let lbl = make_label(line, c"dialog-sub", 0.0)
+        Gtk.label_set_line_wrap(lbl, 1)
+        Gtk.box_pack_start(root, lbl, 0, 0, 0)
+    }
+    let btn_row = Gtk.box_new(GTK_ORIENTATION_HORIZONTAL, 8)
+    let ok_btn = make_button("Got it", c"attach-send", "whats_new_ok", app.evq, app.fn_push)
+    Gtk.widget_add_accelerator(ok_btn, c"clicked", waccel, KEY_ESCAPE, 0, 0)
+    Gtk.box_pack_end(btn_row, ok_btn, 0, 0, 0)
+    Gtk.box_pack_end(root, btn_row, 0, 0, 0)
+
+    Gtk.container_add(win, root)
+    Gtk.widget_show_all(win)
+    app.whats_new_win = .Some(win)
+}
+
+priv fn show_update_banner(mut app: GuiApp, latest: str, url: str) needs { Gtk } {
+    if app.update_dismissed {
+        return
+    }
+    app.update_url = url.clone()
+    provide { std.mem.Arena } {
+        Gtk.label_set_text(app.update_lbl, cstr_of("Update available: v$latest"))
+    }
+    Gtk.widget_show_all(app.update_bar)
 }
 
 priv fn peer_display_name(app: GuiApp, peer_id: str, fallback: str) -> str {
@@ -577,13 +669,13 @@ priv fn render_peers(mut app: GuiApp) needs { Gtk, GObj } {
 
 priv fn make_media_player(file_path: str, is_video: bool, label_text: str, is_outgoing: bool, file_size: u64, is_vn: bool, action_key: str, evq: std.ffi.MutPtr<u8>, fn_push: std.ffi.MutPtr<u8>) -> (std.ffi.MutPtr<u8>, Option<MediaHandle>) needs { Gtk, GObj, GLib, Gst } {
     let wrap = Gtk.box_new(GTK_ORIENTATION_VERTICAL, 6)
-    let .Some(playbin) = Gst.element_factory_make(c"playbin", c"lanmsg-play") else {
+    let .Some(playbin) = Gst.element_factory_make(c"playbin", c"bloodlan-play") else {
         return (wrap, .None)
     }
     gobj_set_str(playbin, c"uri", "file://$file_path")
 
     if is_video {
-        if Gst.element_factory_make(c"gtksink", c"lanmsg-sink") is .Some(sink) {
+        if Gst.element_factory_make(c"gtksink", c"bloodlan-sink") is .Some(sink) {
             gobj_set_obj(playbin, c"video-sink", sink)
             let vw = gobj_get_obj(sink, c"widget")
             if ptr_nonzero(vw) {
@@ -709,9 +801,9 @@ priv fn open_media_viewer(mut app: GuiApp, stored_name: str, is_video: bool) nee
     let tlbl_opt: Option<std.ffi.MutPtr<u8>> = .None
 
     if is_video {
-        if Gst.element_factory_make(c"playbin", c"lanmsg-vplay") is .Some(playbin) {
+        if Gst.element_factory_make(c"playbin", c"bloodlan-vplay") is .Some(playbin) {
             gobj_set_str(playbin, c"uri", "file://$full_path")
-            if Gst.element_factory_make(c"gtksink", c"lanmsg-vsink") is .Some(sink) {
+            if Gst.element_factory_make(c"gtksink", c"bloodlan-vsink") is .Some(sink) {
                 gobj_set_obj(playbin, c"video-sink", sink)
                 let vw = gobj_get_obj(sink, c"widget")
                 if ptr_nonzero(vw) {
@@ -875,6 +967,10 @@ priv fn render_messages(mut app: GuiApp, allow_media_reset: bool) -> bool needs 
     app.force_scroll = false
 
     stop_all_media(mut app)
+    if app.react_pop is .Some(oldp) {
+        Gtk.widget_destroy(oldp)
+        app.react_pop = .None
+    }
     app.msg_box = reset_scroll_box(app.msg_scroll, 2, c"msg-list")
 
     // Push short conversations down toward the composer.
@@ -1086,11 +1182,102 @@ priv fn render_messages(mut app: GuiApp, allow_media_reset: bool) -> bool needs 
             Gtk.widget_set_valign(meta, GTK_ALIGN_END)
             Gtk.box_pack_end(line, meta, 0, 0, 0)
             Gtk.box_pack_start(bubble, line, 0, 1, 0)
+
+            // Rich link preview card (whole card clickable, ellipsized text, cached website image).
+            if extract_first_url(m.text) is .Some(found_url) {
+                if find_preview(app, found_url) is .Some(pv) {
+                    let card_btn = Gtk.button_new()
+                    add_class(card_btn, c"link-card-btn")
+                    let lcard = Gtk.box_new(GTK_ORIENTATION_VERTICAL, 4)
+                    add_class(lcard, c"link-card")
+                    if !pv.image_file.is_empty() {
+                        let ipath = std.path.join(std.path.join(app.data_dir, "previews"), pv.image_file)
+                        let ipb_opt = provide { std.mem.Arena } {
+                            Pixbuf.from_file_at_scale(cstr_of(ipath), 280, 150, 1, .None)
+                        }
+                        if ipb_opt is .Some(ipb) {
+                            let limg = Gtk.image_new_from_pixbuf(ipb)
+                            GObj.unref(ipb)
+                            Gtk.box_pack_start(lcard, limg, 0, 0, 0)
+                        }
+                    }
+                    if !pv.site.is_empty() {
+                        let ls = make_label(pv.site, c"link-site", 0.0)
+                        Gtk.label_set_ellipsize(ls, PANGO_ELLIPSIZE_END)
+                        Gtk.label_set_max_width_chars(ls, 38)
+                        Gtk.box_pack_start(lcard, ls, 0, 0, 0)
+                    }
+                    if !pv.title.is_empty() {
+                        let lt = make_label(clip_snippet(pv.title, 80), c"link-title", 0.0)
+                        Gtk.label_set_line_wrap(lt, 1)
+                        Gtk.label_set_ellipsize(lt, PANGO_ELLIPSIZE_END)
+                        Gtk.label_set_max_width_chars(lt, 38)
+                        Gtk.box_pack_start(lcard, lt, 0, 0, 0)
+                    }
+                    if !pv.description.is_empty() {
+                        let ld = make_label(clip_snippet(pv.description, 110), c"link-desc", 0.0)
+                        Gtk.label_set_line_wrap(ld, 1)
+                        Gtk.label_set_ellipsize(ld, PANGO_ELLIPSIZE_END)
+                        Gtk.label_set_max_width_chars(ld, 38)
+                        Gtk.box_pack_start(lcard, ld, 0, 0, 0)
+                    }
+                    Gtk.container_add(card_btn, lcard)
+                    Gtk.widget_set_tooltip_text(card_btn, c"Open link in browser")
+                    connect_click(card_btn, "openurl:$found_url", app.evq, app.fn_push)
+                    Gtk.box_pack_start(bubble, card_btn, 0, 1, 0)
+                }
+            }
+        }
+
+        // Grouped reaction pills under bubble (wraps at 4 pills/row, clickable to toggle).
+        let bubble_wrap = Gtk.box_new(GTK_ORIENTATION_VERTICAL, 2)
+        Gtk.widget_set_halign(bubble_wrap, if m.outgoing { GTK_ALIGN_END } else { GTK_ALIGN_START })
+        Gtk.box_pack_start(bubble_wrap, bubble, 0, 0, 0)
+        if !m.reactions.is_empty() {
+            let rx_col = Gtk.box_new(GTK_ORIENTATION_VERTICAL, 2)
+            Gtk.widget_set_halign(rx_col, if m.outgoing { GTK_ALIGN_END } else { GTK_ALIGN_START })
+            let cur_row = Gtk.box_new(GTK_ORIENTATION_HORIZONTAL, 4)
+            Gtk.widget_set_halign(cur_row, if m.outgoing { GTK_ALIGN_END } else { GTK_ALIGN_START })
+            let row_cnt: u64 = 0
+            let seen_em: Vec<str> = []
+            for rx in m.reactions {
+                let already = false
+                for se in seen_em {
+                    if se == rx.emoji { already = true; break }
+                }
+                if already { continue }
+                seen_em.push(rx.emoji.clone())
+                if row_cnt == 4 {
+                    Gtk.box_pack_start(rx_col, cur_row, 0, 0, 0)
+                    cur_row = Gtk.box_new(GTK_ORIENTATION_HORIZONTAL, 4)
+                    Gtk.widget_set_halign(cur_row, if m.outgoing { GTK_ALIGN_END } else { GTK_ALIGN_START })
+                    row_cnt = 0
+                }
+                let cnt: u64 = 0
+                let mine = false
+                for r2 in m.reactions {
+                    if r2.emoji == rx.emoji {
+                        cnt += 1
+                        if r2.from_id == app.my_id { mine = true }
+                    }
+                }
+                let rtxt = if cnt > 1 { "${rx.emoji} $cnt" } else { rx.emoji.clone() }
+                let rcls = if mine { c"react-pill-mine" } else { c"react-pill" }
+                let rbtn = make_button(rtxt, rcls, "react:$idx:${rx.emoji}", app.evq, app.fn_push)
+                Gtk.box_pack_start(cur_row, rbtn, 0, 0, 0)
+                row_cnt += 1
+            }
+            if row_cnt > 0 {
+                Gtk.box_pack_start(rx_col, cur_row, 0, 0, 0)
+            }
+            Gtk.box_pack_start(bubble_wrap, rx_col, 0, 0, 0)
         }
 
         let side_acts = Gtk.box_new(GTK_ORIENTATION_HORIZONTAL, 1)
         Gtk.widget_set_valign(side_acts, GTK_ALIGN_CENTER)
+        let s_react = make_icon_button(c"face-smile-symbolic", c"React", c"side-action", "react_open:$idx", app.evq, app.fn_push)
         let s_reply = make_icon_button(c"mail-reply-sender-symbolic", c"Reply", c"side-action", "reply:$idx", app.evq, app.fn_push)
+        Gtk.box_pack_start(side_acts, s_react, 0, 0, 0)
         Gtk.box_pack_start(side_acts, s_reply, 0, 0, 0)
         if kind == "text" {
             let s_copy = make_icon_button(c"edit-copy-symbolic", c"Copy message", c"side-action", "copymsg:$idx", app.evq, app.fn_push)
@@ -1098,10 +1285,10 @@ priv fn render_messages(mut app: GuiApp, allow_media_reset: bool) -> bool needs 
         }
 
         if m.outgoing {
-            Gtk.box_pack_end(row, bubble, 0, 0, 0)
+            Gtk.box_pack_end(row, bubble_wrap, 0, 0, 0)
             Gtk.box_pack_end(row, side_acts, 0, 0, 0)
         } else {
-            Gtk.box_pack_start(row, bubble, 0, 0, 0)
+            Gtk.box_pack_start(row, bubble_wrap, 0, 0, 0)
             Gtk.box_pack_start(row, side_acts, 0, 0, 0)
         }
         Gtk.box_pack_start(app.msg_box, row, 0, 0, 0)
@@ -1178,6 +1365,10 @@ priv fn update_mic_button(app: GuiApp) needs { Gtk } {
 }
 
 priv fn select_peer(mut app: GuiApp, peer_id: str) needs { Gtk, GObj, GLib, Pixbuf, Gst } {
+    if app.react_pop is .Some(oldp) {
+        Gtk.widget_destroy(oldp)
+        app.react_pop = .None
+    }
     app.selected_peer = peer_id.clone()
     app.force_scroll = true
     if peer_id == "all" {
@@ -1221,16 +1412,40 @@ priv fn refresh_selected_subtitle(mut app: GuiApp) needs { Gtk } {
     }
 }
 
-priv fn build_msgs_sig(peer_id: str, msgs: Vec<MsgItem>) -> str {
-    let s = "$peer_id|"
+priv fn build_msgs_sig(peer_id: str, msgs: Vec<MsgItem>, previews_len: u64) -> str {
+    let s = "$peer_id|$previews_len|"
     for m in msgs {
-        s.push("${m.seq}:${if m.acked { "1" } else { "0" }}:${if m.seen { "1" } else { "0" }},")
+        s.push("${m.seq}:${if m.acked { "1" } else { "0" }}:${if m.seen { "1" } else { "0" }}:")
+        for r in m.reactions {
+            s.push("${r.from_id}=${r.emoji}|")
+        }
+        s.push(",")
     }
     s
 }
 
-priv fn poll_daemon(mut app: GuiApp) needs { std.sys.Clock, std.sys.Net, Gtk, GObj, GLib, Pixbuf, Gst } {
+priv fn poll_daemon(mut app: GuiApp) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, Gtk, GObj, GLib, Pixbuf, Gst } {
     let st = fetch_status(app.http_port)
+    if st.online && !st.id.is_empty() {
+        app.my_id = st.id.clone()
+    }
+    if st.online && app.update_url.is_empty() && !st.known_latest_ver.is_empty() && ver_is_newer(st.known_latest_ver, APP_VERSION) {
+        show_update_banner(mut app, st.known_latest_ver, "https://github.com/Faint6005/bloodlan/releases/latest")
+    }
+    if st.online && !app.update_checked_today {
+        app.update_checked_today = true
+        let today = today_ymd()
+        let last_day = load_text_file(app.data_dir, "last_update_check.txt")
+        if !today.is_empty() && today != last_day {
+            let ui_info = check_update_api(app.http_port)
+            if ui_info.update_available {
+                show_update_banner(mut app, ui_info.latest, ui_info.url)
+                save_text_file(app.data_dir, "last_update_check.txt", today)
+            } else if !ui_info.latest.is_empty() {
+                save_text_file(app.data_dir, "last_update_check.txt", today)
+            }
+        }
+    }
     if st.online && !st.name.is_empty() && st.name != app.my_name {
         app.my_name = st.name.clone()
         provide { std.mem.Arena } {
@@ -1260,7 +1475,20 @@ priv fn poll_daemon(mut app: GuiApp) needs { std.sys.Clock, std.sys.Net, Gtk, GO
     app.voice = fetch_voice(app.http_port)
 
     poll_media_eos(mut app)
-    let msig = build_msgs_sig(app.selected_peer, app.messages)
+    // Fetch at most 1 unseen link preview per tick so UI stays responsive.
+    for m in app.messages {
+        if m.kind != "text" { continue }
+        if extract_first_url(m.text) is .Some(u) {
+            if !preview_was_tried(app, u) {
+                app.preview_tried.push(u.clone())
+                if fetch_link_preview(app.http_port, u) is .Some(pv) {
+                    app.previews.push(move pv)
+                }
+                break
+            }
+        }
+    }
+    let msig = build_msgs_sig(app.selected_peer, app.messages, app.previews.len())
     let psig = "${app.peer_filter}|${app.selected_peer}|${app.messages.len()}|"
     for p in app.peers {
         psig.push("${p.id}:${if p.online { "1" } else { "0" }}:${p.name};")
@@ -1392,12 +1620,17 @@ priv fn toggle_media(mut app: GuiApp, key: str) needs { Gtk, Gst } {
     }
 }
 
-priv fn handle_action(mut app: GuiApp, action: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, Gtk, GObj, GLib, Pixbuf, Gst } {
+priv fn handle_action(mut app: GuiApp, action: str, anchor: std.ffi.MutPtr<u8>) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, Gtk, GObj, GLib, Pixbuf, Gst } {
     if action == "win_close" || action == "win_hide" {
         // Close only the GTK3 frontend so RAM drops to ~1.2 MB PSS; daemon stays running for popups.
+        if app.react_pop is .Some(oldp) {
+            Gtk.widget_destroy(oldp)
+            app.react_pop = .None
+        }
         let _ = http_req(app.http_port, "POST", "/api/active-chat", "{\"peer\":\"\"}")
         close_media_viewer(mut app)
         close_rename_dialog(mut app)
+        close_whats_new(mut app)
         let cw = Gtk.widget_get_allocated_width(app.paned)
         let ch = Gtk.widget_get_allocated_height(app.paned)
         let (sw, sh) = clamp_window_size(cw, ch, app.scr_w, app.scr_h)
@@ -1414,14 +1647,22 @@ priv fn handle_action(mut app: GuiApp, action: str) needs { std.sys.Clock, std.s
         if app.reply_to_id.is_empty() {
             Gtk.widget_hide(app.reply_bar)
         }
+        if app.update_url.is_empty() || app.update_dismissed {
+            Gtk.widget_hide(app.update_bar)
+        }
         update_call_banner(app)
         update_chat_header(app)
         Gtk.window_present(app.window)
     } else if action == "quit" {
         // Quit frontend AND stop background daemon (0 MB running, no notifications).
+        if app.react_pop is .Some(oldp) {
+            Gtk.widget_destroy(oldp)
+            app.react_pop = .None
+        }
         let _ = http_req(app.http_port, "POST", "/api/active-chat", "{\"peer\":\"\"}")
         close_media_viewer(mut app)
         close_rename_dialog(mut app)
+        close_whats_new(mut app)
         let cw = Gtk.widget_get_allocated_width(app.paned)
         let ch = Gtk.widget_get_allocated_height(app.paned)
         let (sw, sh) = clamp_window_size(cw, ch, app.scr_w, app.scr_h)
@@ -1429,7 +1670,7 @@ priv fn handle_action(mut app: GuiApp, action: str) needs { std.sys.Clock, std.s
         stop_all_media(mut app)
         let sc_cmd = std.sys.Command {
             program: "systemctl",
-            args: ["--user", "stop", "lanmsg.service"],
+            args: ["--user", "stop", "bloodlan.service"],
             cwd: "",
             stdout: .Null,
             stderr: .Null,
@@ -1482,6 +1723,87 @@ priv fn handle_action(mut app: GuiApp, action: str) needs { std.sys.Clock, std.s
         Gtk.widget_grab_focus(app.msg_entry)
     } else if action == "viewer_close" {
         close_media_viewer(mut app)
+    } else if action == "whats_new_ok" {
+        save_text_file(app.data_dir, "last_version.txt", APP_VERSION)
+        close_whats_new(mut app)
+    } else if action == "update_dismiss" {
+        app.update_dismissed = true
+        Gtk.widget_hide(app.update_bar)
+    } else if action == "update_open" {
+        let u = if app.update_url.is_empty() { "https://github.com/Faint6005/bloodlan/releases/latest" } else { app.update_url.clone() }
+        let cmd = std.sys.Command {
+            program: "xdg-open",
+            args: [u],
+            cwd: "",
+            stdout: .Null,
+            stderr: .Null,
+            timeout_ns: 2_000_000_000,
+        }
+        let res = try std.sys.run_bytes(cmd, 64)
+        if res is .Err(_) {
+            show_toast(mut app, "Could not open browser", true)
+        }
+    } else if action.starts_with("openurl:") {
+        let uv: view str = action[8..action.len()]
+        let u = uv.to_owned()
+        if u.starts_with("http://") || u.starts_with("https://") {
+            let cmd = std.sys.Command {
+                program: "xdg-open",
+                args: [u],
+                cwd: "",
+                stdout: .Null,
+                stderr: .Null,
+                timeout_ns: 2_000_000_000,
+            }
+            let res = try std.sys.run_bytes(cmd, 64)
+            if res is .Err(_) {
+                show_toast(mut app, "Could not open link", true)
+            }
+        }
+    } else if action.starts_with("react_open:") {
+        let iv: view str = action[11..action.len()]
+        if (try std.num.parse_u64(iv.to_owned())).ok() is .Some(idx) {
+            if idx < app.messages.len() {
+                if app.react_pop is .Some(oldp) {
+                    Gtk.widget_destroy(oldp)
+                    app.react_pop = .None
+                }
+                let pop_target = if ptr_nonzero(anchor) { anchor } else { app.msg_scroll }
+                let pop = Gtk.popover_new(pop_target)
+                Gtk.popover_set_position(pop, GTK_POS_TOP)
+                add_class(pop, c"emoji-pop")
+                let rbox = Gtk.box_new(GTK_ORIENTATION_HORIZONTAL, 2)
+                let remojis: Vec<str> = ["❤️", "😂", "😮", "😢", "🙏", "👍"]
+                for re in remojis {
+                    let rb = make_button(re, c"react-bar-btn", "react:$idx:$re", app.evq, app.fn_push)
+                    Gtk.box_pack_start(rbox, rb, 0, 0, 0)
+                }
+                Gtk.container_add(pop, rbox)
+                Gtk.widget_show_all(pop)
+                Gtk.popover_popup(pop)
+                app.react_pop = .Some(pop)
+            }
+        }
+    } else if action.starts_with("react:") {
+        if app.react_pop is .Some(oldp) {
+            Gtk.widget_destroy(oldp)
+            app.react_pop = .None
+        }
+        let rest_v: view str = action[6..action.len()]
+        let rest = rest_v.to_owned()
+        if (try rest.find(":")).ok() is .Some(sep) {
+            let iv: view str = rest[0..sep]
+            let ev: view str = rest[(sep + 1)..rest.len()]
+            let em = ev.to_owned()
+            if (try std.num.parse_u64(iv.to_owned())).ok() is .Some(idx) {
+                if idx < app.messages.len() {
+                    let mid = app.messages[idx].id.clone()
+                    let body = "{\"to\":\"${json_escape(app.selected_peer)}\",\"msg_id\":\"${json_escape(mid)}\",\"emoji\":\"${json_escape(em)}\"}"
+                    let _ = http_req(app.http_port, "POST", "/api/react", body)
+                    app.last_msgs_sig = ""
+                }
+            }
+        }
     } else if action == "viewer_toggle" {
         if app.viewer is .Some(vh) {
             if vh.playbin is .Some(pb) {
@@ -1748,12 +2070,12 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
         if a == "--start-hidden" {
             start_hidden = true
         } else if a == "-V" || a == "--version" {
-            let _ = try std.sys.Stdio.write_out("lanmsg-gui 0.3.0 (Blood + GTK3 Dark)\n")
+            let _ = try std.sys.Stdio.write_out("bloodlan-gui 0.5.0 (Blood + GTK3 Dark)\n")
             return 0
         }
     }
 
-    let port_raw = std.sys.Env.var("LANMSG_HTTP_PORT") ?? "45890"
+    let port_raw = std.sys.Env.var("BLOODLAN_HTTP_PORT") ?? "45890"
     let http_port: u16 = (try std.num.parse_u16(port_raw)).ok() ?? 45890
     let data_dir = default_data_dir()
     let ico = icon_path()
@@ -1788,9 +2110,9 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
         let window = Gtk.window_new(GTK_WINDOW_TOPLEVEL)
         Gtk.window_set_default_size(window, init_w, init_h)
         Gtk.window_set_position(window, GTK_WIN_POS_CENTER)
-        Gtk.window_set_title(window, c"lanmsg")
+        Gtk.window_set_title(window, c"Bloodlan")
         Gtk.widget_set_size_request(window, 680, 460)
-        Gtk.window_set_default_icon_name(c"lanmsg")
+        Gtk.window_set_default_icon_name(c"bloodlan")
         provide { std.mem.Arena } {
             let _ = Gtk.window_set_icon_from_file(window, cstr_of(ico), .None)
         }
@@ -1802,7 +2124,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
         // Slim single-purpose HeaderBar with folder & hide-to-tray (Esc) icon buttons.
         let header = Gtk.header_bar_new()
         Gtk.header_bar_set_show_close_button(header, 1)
-        Gtk.header_bar_set_title(header, c"lanmsg")
+        Gtk.header_bar_set_title(header, c"Bloodlan")
         Gtk.header_bar_set_subtitle(header, c"Connecting...")
         let btn_hide = make_icon_button(c"pan-down-symbolic", c"Close window (keeps notifications on, Esc)", c"hdr-icon", "win_hide", evq, fn_push)
         Gtk.widget_add_accelerator(btn_hide, c"clicked", accel, KEY_ESCAPE, 0, 0)
@@ -1887,6 +2209,17 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
         Gtk.box_pack_end(call_banner, call_reject_btn, 0, 0, 0)
         Gtk.box_pack_end(call_banner, call_accept_btn, 0, 0, 0)
         Gtk.box_pack_start(chat_col, call_banner, 0, 1, 0)
+
+        // Update available banner (hidden until newer release found).
+        let update_bar = Gtk.box_new(GTK_ORIENTATION_HORIZONTAL, 8)
+        add_class(update_bar, c"update-banner")
+        let update_lbl = make_label("", c"update-label", 0.0)
+        let btn_upd = make_button("Update", c"attach-send", "update_open", evq, fn_push)
+        let btn_upd_x = make_icon_button(c"window-close-symbolic", c"Dismiss", c"hdr-icon", "update_dismiss", evq, fn_push)
+        Gtk.box_pack_start(update_bar, update_lbl, 1, 1, 0)
+        Gtk.box_pack_end(update_bar, btn_upd_x, 0, 0, 0)
+        Gtk.box_pack_end(update_bar, btn_upd, 0, 0, 0)
+        Gtk.box_pack_start(chat_col, update_bar, 0, 1, 0)
 
         // Messages scroller.
         let msg_scroll = Gtk.scrolled_window_new(.None, .None)
@@ -1987,12 +2320,12 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
 
         // System tray icon (AyatanaAppIndicator3).
         let ind = provide { std.mem.Arena } {
-            AppInd.new(c"lanmsg", cstr_of(ico), IND_CAT_COMMUNICATIONS)
+            AppInd.new(c"bloodlan", cstr_of(ico), IND_CAT_COMMUNICATIONS)
         }
         AppInd.set_status(ind, IND_STATUS_ACTIVE)
-        AppInd.set_title(ind, c"lanmsg")
+        AppInd.set_title(ind, c"bloodlan")
         let menu = Gtk.menu_new()
-        let item_open = Gtk.menu_item_new_with_label(c"Open lanmsg")
+        let item_open = Gtk.menu_item_new_with_label(c"Open bloodlan")
         connect_activate(item_open, "show", evq, fn_push)
         Gtk.menu_shell_append(menu, item_open)
         let tray_status = Gtk.menu_item_new_with_label(c"Starting...")
@@ -2002,7 +2335,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
         connect_activate(item_files, "open_files", evq, fn_push)
         Gtk.menu_shell_append(menu, item_files)
         Gtk.menu_shell_append(menu, Gtk.separator_menu_item_new())
-        let item_quit = Gtk.menu_item_new_with_label(c"Quit lanmsg completely")
+        let item_quit = Gtk.menu_item_new_with_label(c"Quit bloodlan completely")
         connect_activate(item_quit, "quit", evq, fn_push)
         Gtk.widget_add_accelerator(item_quit, c"activate", accel, KEY_Q, GDK_CONTROL_MASK, 0)
         Gtk.menu_shell_append(menu, item_quit)
@@ -2049,8 +2382,18 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
             reply_to_name: "",
             reply_to_text: "",
             emoji_pop: emoji_pop,
+            react_pop: .None,
             viewer: .None,
             rename_dlg: .None,
+            whats_new_win: .None,
+            update_bar: update_bar,
+            update_lbl: update_lbl,
+            update_url: "",
+            update_dismissed: false,
+            update_checked_today: false,
+            previews: [],
+            preview_tried: [],
+            my_id: "",
             msg_scroll: msg_scroll,
             msg_box: msg_box,
             msg_entry: msg_entry,
@@ -2086,6 +2429,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
             Gtk.widget_show_all(app.window)
             Gtk.widget_hide(app.toast_lbl)
             Gtk.widget_hide(app.call_banner)
+            Gtk.widget_hide(app.update_bar)
             Gtk.widget_hide(app.attach_bar)
             Gtk.widget_hide(app.reply_bar)
             Gtk.widget_hide(app.call_btn)
@@ -2095,6 +2439,12 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
         render_peers(mut app)
         let _ = render_messages(mut app, true)
         poll_daemon(mut app)
+        if !start_hidden {
+            let last_ver = load_text_file(app.data_dir, "last_version.txt")
+            if last_ver != APP_VERSION {
+                open_whats_new(mut app)
+            }
+        }
 
         let last_poll: u64 = 0
         while !app.quitting {
@@ -2109,7 +2459,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
                 let name_c = Gtk.widget_get_name(w)
                 let action = (try name_c.to_str()).ok() ?? ""
                 if !action.is_empty() {
-                    handle_action(mut app, action)
+                    handle_action(mut app, action, w)
                 }
             }
 
@@ -2133,7 +2483,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
             // Closing the window with titlebar X hides it via fn_hide; exit the frontend
             // cleanly so RAM drops to the ~1.2 MB PSS daemon while popups stay active.
             if Gtk.widget_get_visible(app.window) == 0 && app.was_visible {
-                handle_action(mut app, "win_close")
+                handle_action(mut app, "win_close", app.window)
                 break
             }
 

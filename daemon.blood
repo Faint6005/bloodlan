@@ -1,4 +1,4 @@
-namespace lanmsg
+namespace bloodlan
 
 @overflow(wrap)
 priv fn wrap_inc_u32(n: u32) -> u32 {
@@ -27,14 +27,14 @@ priv fn notify_desktop(from_name: str, text: str) needs { std.sys.Env, std.sys.P
         text.clone()
     }
     let home = std.sys.Env.var("HOME") ?? ""
-    let gui_bin = if home.is_empty() { "lanmsg-gui" } else { std.path.join(home, ".local/bin/lanmsg-gui") }
-    let icon = if home.is_empty() { "" } else { std.path.join(home, ".local/share/icons/hicolor/scalable/apps/lanmsg.svg") }
-    // Spawn detached so daemon never blocks; clicking the notification (default action) opens lanmsg-gui.
-    let script = r#"choice=$(notify-send -a lanmsg -i "$3" -A default=Open --wait "lanmsg · $1" "$2" 2>/dev/null || true); if [ "$choice" = "default" ]; then if ! pgrep -x lanmsg-gui >/dev/null 2>&1; then DISPLAY="${DISPLAY:-:0}" nohup "$4" >/dev/null 2>&1 </dev/null & fi; fi"#
-    let launcher = "nohup sh -c '$script' lanmsg-notify \"$$1\" \"$$2\" \"$$3\" \"$$4\" >/dev/null 2>&1 </dev/null &"
+    let gui_bin = if home.is_empty() { "bloodlan-gui" } else { std.path.join(home, ".local/bin/bloodlan-gui") }
+    let icon = if home.is_empty() { "" } else { std.path.join(home, ".local/share/icons/hicolor/scalable/apps/bloodlan.svg") }
+    // Spawn detached so daemon never blocks; clicking the notification (default action) opens bloodlan-gui.
+    let script = r#"choice=$(notify-send -a bloodlan -i "$3" -A default=Open --wait "bloodlan · $1" "$2" 2>/dev/null || true); if [ "$choice" = "default" ]; then if ! pgrep -x bloodlan-gui >/dev/null 2>&1; then DISPLAY="${DISPLAY:-:0}" nohup "$4" >/dev/null 2>&1 </dev/null & fi; fi"#
+    let launcher = "nohup sh -c '$script' bloodlan-notify \"$$1\" \"$$2\" \"$$3\" \"$$4\" >/dev/null 2>&1 </dev/null &"
     let cmd = std.sys.Command {
         program: "sh",
-        args: ["-c", move launcher, "lanmsg-notify-wrap", from_name.clone(), move preview, move icon, move gui_bin],
+        args: ["-c", move launcher, "bloodlan-notify-wrap", from_name.clone(), move preview, move icon, move gui_bin],
         cwd: "",
         stdout: .Null,
         stderr: .Null,
@@ -153,6 +153,7 @@ pub fn send_hello_udp(udp_fd: std.os.Fd, st: AppState, target_ip: std.sys.Ipv4Ad
         name: st.identity.name.clone(),
         tcp_port: st.tcp_port,
         ts: now_ms(),
+        latest_ver: st.known_latest_ver.clone(),
     }
     let raw = encode_hello(pkt)
     let dst = std.sys.SocketAddr.V4 { ip: target_ip, port: port }
@@ -189,6 +190,7 @@ priv fn send_chat_to_target(
         reply_to_id: reply_to_id.clone(),
         reply_to_name: reply_to_name.clone(),
         reply_to_text: rtext_clip.clone(),
+        reactions: [],
     }
     let wire = encode_msg_wire(msg)
     let sent_any: bool = false
@@ -226,6 +228,7 @@ priv fn send_chat_to_target(
         reply_to_id: reply_to_id.clone(),
         reply_to_name: reply_to_name.clone(),
         reply_to_text: rtext_clip.clone(),
+        reactions: [],
     }
     let seq = st.add_message(move saved)
     save_history(st.data_dir, st.messages.view_of())
@@ -248,6 +251,7 @@ priv fn send_chat_to_target(
         reply_to_id: reply_to_id.clone(),
         reply_to_name: reply_to_name.clone(),
         reply_to_text: rtext_clip,
+        reactions: [],
     }
 }
 
@@ -330,6 +334,7 @@ priv fn send_file_to_target(
         reply_to_id: reply_to_id.clone(),
         reply_to_name: reply_to_name.clone(),
         reply_to_text: rtext_clip.clone(),
+        reactions: [],
     }
     let seq = st.add_message(move saved)
     save_history(st.data_dir, st.messages.view_of())
@@ -352,6 +357,7 @@ priv fn send_file_to_target(
         reply_to_id: reply_to_id.clone(),
         reply_to_name: reply_to_name.clone(),
         reply_to_text: rtext_clip,
+        reactions: [],
     }
 }
 
@@ -412,7 +418,7 @@ priv fn auto_save_incoming_file(sender_name: str, file_name: str, data: Vec<u8>)
     }
     let safe_sender = sanitize_file_name(if sender_name.trim().is_empty() { "unknown-device" } else { sender_name })
     let safe_name = sanitize_file_name(file_name)
-    let dir = std.path.join(std.path.join(home, "Downloads/lanmsg"), safe_sender)
+    let dir = std.path.join(std.path.join(home, "Downloads/bloodlan"), safe_sender)
     let _ = try std.sys.Fs.make_dir_all(dir)
     let dst = std.path.join(dir, safe_name)
     let target = if (try std.sys.Fs.exists(dst)).ok() == .Some(true) {
@@ -539,6 +545,7 @@ priv fn handle_peer_conn(mut st: AppState, move fd: std.os.Fd) needs { std.sys.C
                     reply_to_id: hdr.reply_to_id.clone(),
                     reply_to_name: hdr.reply_to_name.clone(),
                     reply_to_text: hdr.reply_to_text.clone(),
+                    reactions: [],
                 })
                 save_history(st.data_dir, st.messages.view_of())
                 if st.notify_enabled && !should_suppress_notify(st, hdr.to_id, fid, now_ms()) {
@@ -570,6 +577,14 @@ priv fn handle_peer_conn(mut st: AppState, move fd: std.os.Fd) needs { std.sys.C
                     save_history(st.data_dir, st.messages.view_of())
                 }
             },
+            .React { pkt: r } => {
+                if r.from_id == st.identity.id {
+                    return
+                }
+                if st.toggle_reaction(r.msg_id, r.from_id, r.from_name, r.emoji) {
+                    save_history(st.data_dir, st.messages.view_of())
+                }
+            },
             .Call { sig } => {
                 if sig.from_id == st.identity.id {
                     return
@@ -598,7 +613,7 @@ priv fn handle_peer_conn(mut st: AppState, move fd: std.os.Fd) needs { std.sys.C
                             tx_packets: 0,
                         }
                         if st.notify_enabled {
-                            notify_desktop(st.call.peer_name, "Incoming voice call — open lanmsg UI or run `lanmsg answer`")
+                            notify_desktop(st.call.peer_name, "Incoming voice call — open bloodlan UI or run `bloodlan answer`")
                         }
                     }
                 } else if sig.kind == "call_accept" {
@@ -696,7 +711,7 @@ priv fn handle_http_conn(
         let id = json_escape(st.identity.id)
         let name = json_escape(st.identity.name)
         let on = online_peer_count(st.peers.view_of(), now)
-        let body = "{\"ok\":true,\"id\":\"$id\",\"name\":\"$name\",\"version\":\"$VERSION\",\"tcp_port\":${st.tcp_port},\"http_port\":${st.http_port},\"mcast_port\":${st.mcast_port},\"online_peers\":$on,\"messages\":${st.messages.len()},\"encrypted\":false}"
+        let body = "{\"ok\":true,\"id\":\"$id\",\"name\":\"$name\",\"version\":\"$VERSION\",\"known_latest_ver\":\"${json_escape(st.known_latest_ver)}\",\"tcp_port\":${st.tcp_port},\"http_port\":${st.http_port},\"mcast_port\":${st.mcast_port},\"online_peers\":$on,\"messages\":${st.messages.len()},\"encrypted\":false}"
         resp = http_json("200 OK", body)
     } else if req.method == "GET" && req.path == "/api/peers" {
         let now = now_ms()
@@ -758,6 +773,214 @@ priv fn handle_http_conn(
             save_history(st.data_dir, st.messages.view_of())
         }
         resp = http_json("200 OK", "{\"ok\":true}")
+    } else if req.method == "POST" && req.path == "/api/react" {
+        let parsed = (try std.json.Value.parse(req.body)).ok()
+        if parsed is .Some(val) {
+            let to_raw = json_str_field(val, "to")
+            let to_id = if to_raw.is_empty() { "all" } else { to_raw }
+            let mid = json_str_field(val, "msg_id").trim()
+            let emoji = clip_utf8(json_str_field(val, "emoji").trim(), 16)
+            if mid.is_empty() {
+                resp = http_json("400 Bad Request", "{\"error\":\"missing msg_id\"}")
+            } else {
+                let changed = st.toggle_reaction(mid, st.identity.id, st.identity.name, emoji)
+                if changed {
+                    save_history(st.data_dir, st.messages.view_of())
+                    let pkt = encode_reaction(ReactionPacket {
+                        msg_id: mid,
+                        from_id: st.identity.id.clone(),
+                        from_name: st.identity.name.clone(),
+                        emoji: emoji,
+                        ts: now_ms(),
+                    })
+                    if to_id == "all" {
+                        let now = now_ms()
+                        for p in st.peers {
+                            if p.manual || (now - p.last_seen_ms <= PEER_TIMEOUT_MS) {
+                                let _ = send_tcp_line(p.ip, p.tcp_port, pkt)
+                            }
+                        }
+                    } else if find_peer_by_id(st.peers.view_of(), to_id) is .Some(p) {
+                        let _ = send_tcp_line(p.ip, p.tcp_port, pkt)
+                    }
+                }
+                resp = http_json("200 OK", "{\"ok\":true}")
+            }
+        } else {
+            resp = http_json("400 Bad Request", "{\"error\":\"invalid JSON\"}")
+        }
+    } else if req.method == "GET" && req.path.starts_with("/api/preview-img/") {
+        let name_v: view str = req.path[17..req.path.len()]
+        let fname = url_decode(name_v.to_owned())
+        if fname.is_empty() || fname.contains("/") || fname.contains("..") {
+            let bad = http_json("400 Bad Request", "{\"error\":\"invalid filename\"}")
+            let _ = try std.sys.Net.send(fd, bad)
+            std.sys.Net.close_quiet(move fd)
+            return (should_stop, vnote_active, vnote_target, vnote_started_ms)
+        }
+        let full = std.path.join(std.path.join(st.data_dir, "previews"), fname)
+        let p_res = try std.sys.Fs.read(full)
+        match p_res {
+            .Ok(data) => {
+                let mime = if fname.ends_with(".png") {
+                    "image/png"
+                } else if fname.ends_with(".webp") {
+                    "image/webp"
+                } else if fname.ends_with(".gif") {
+                    "image/gif"
+                } else {
+                    "image/jpeg"
+                }
+                let pkt = http_raw_bytes("200 OK", mime, data.view_of(), "inline")
+                send_all_bytes(fd, pkt.view_of())
+            },
+            .Err(_) => {
+                let nf = http_json("404 Not Found", "{\"error\":\"not found\"}")
+                let _ = try std.sys.Net.send(fd, nf)
+            },
+        }
+        std.sys.Net.close_quiet(move fd)
+        return (should_stop, vnote_active, vnote_target, vnote_started_ms)
+    } else if req.method == "GET" && req.path == "/api/link-preview" {
+        let raw_url = (query_param(req.query, "url") ?? "").trim()
+        if !raw_url.starts_with("http://") && !raw_url.starts_with("https://") {
+            resp = http_json("200 OK", "{\"ok\":false}")
+        } else if st.get_cached_preview(raw_url) is .Some(cached) {
+            resp = http_json("200 OK", cached)
+        } else {
+            let pdir = std.path.join(st.data_dir, "previews")
+            let _ = try std.sys.Fs.make_dir_all(pdir)
+            let py = r#"import sys,re,html,json,hashlib,ipaddress,socket,os,urllib.request,urllib.parse
+url,pdir=sys.argv[1],sys.argv[2]
+def safe(u):
+ p=urllib.parse.urlparse(u)
+ if p.scheme not in ("http","https") or not p.hostname: return False
+ try:
+  for ai in socket.getaddrinfo(p.hostname,None):
+   ip=ipaddress.ip_address(ai[4][0])
+   if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast: return False
+ except Exception: return False
+ return True
+if not safe(url):
+ print(json.dumps({"ok":False})); sys.exit(0)
+try:
+ req=urllib.request.Request(url,headers={"User-Agent":"Mozilla/5.0 bloodlan-preview"})
+ with urllib.request.urlopen(req,timeout=4) as r:
+  data=r.read(262144)
+  ct=r.headers.get("Content-Type","").lower()
+  if "html" not in ct and "text/" not in ct:
+   print(json.dumps({"ok":False})); sys.exit(0)
+ txt=data.decode("utf-8","ignore")
+ def meta(names):
+  for n in names:
+   for pat in (
+    r'<meta[^>]+(?:property|name)\s*=\s*["\']'+re.escape(n)+r'["\'][^>]+content\s*=\s*["\']([^"\']+)["\']',
+    r'<meta[^>]+content\s*=\s*["\']([^"\']+)["\'][^>]+(?:property|name)\s*=\s*["\']'+re.escape(n)+r'["\']',
+   ):
+    m=re.search(pat,txt,re.I|re.S)
+    if m: return html.unescape(m.group(1)).strip()
+  return ""
+ title=meta(["og:title","twitter:title"])
+ if not title:
+  mt=re.search(r'<title[^>]*>(.*?)</title>',txt,re.I|re.S)
+  if mt: title=html.unescape(re.sub(r'\s+',' ',mt.group(1))).strip()
+ desc=meta(["og:description","twitter:description","description"])
+ site=meta(["og:site_name"]) or (urllib.parse.urlparse(url).hostname or "")
+ img=meta(["og:image","twitter:image"])
+ img_file=""
+ if img:
+  img_url=urllib.parse.urljoin(url,img)
+  if safe(img_url):
+   try:
+    ireq=urllib.request.Request(img_url,headers={"User-Agent":"Mozilla/5.0"})
+    with urllib.request.urlopen(ireq,timeout=4) as ir:
+     idata=ir.read(2097152)
+    ext=""
+    if idata[:3]==b"\xff\xd8\xff": ext=".jpg"
+    elif idata[:8]==b"\x89PNG\r\n\x1a\n": ext=".png"
+    elif idata[:6] in (b"GIF87a",b"GIF89a"): ext=".gif"
+    elif idata[:4]==b"RIFF" and idata[8:12]==b"WEBP": ext=".webp"
+    if ext:
+     h=hashlib.sha256(img_url.encode()).hexdigest()[:16]+ext
+     with open(os.path.join(pdir,h),"wb") as f: f.write(idata)
+     img_file=h
+   except Exception: pass
+ ok=bool(title or desc or img_file)
+ print(json.dumps({"ok":ok,"url":url,"site":site[:48],"title":title[:120],"description":desc[:180],"image_file":img_file}))
+except Exception:
+ print(json.dumps({"ok":False}))"#
+            let cmd = std.sys.Command {
+                program: "python3",
+                args: ["-c", py, raw_url.clone(), pdir],
+                cwd: "",
+                stdout: .Capture,
+                stderr: .Null,
+                timeout_ns: 6_000_000_000,
+            }
+            let o_res = try std.sys.run_bytes(cmd, 8192)
+            let out_json = match o_res {
+                .Ok(o) => {
+                    let s = ((try std.text.from_utf8(o.stdout)).ok() ?? "").trim()
+                    if s.starts_with("{") { s } else { "{\"ok\":false}" }
+                },
+                .Err(_) => "{\"ok\":false}",
+            }
+            st.cache_preview(raw_url, out_json)
+            resp = http_json("200 OK", out_json)
+        }
+    } else if req.method == "GET" && req.path == "/api/check-update" {
+        let py = r#"import json,urllib.request,sys
+cur=sys.argv[1]
+def ver_tuple(v):
+ s=v.lstrip("vV").split("-")[0]
+ out=[]
+ for p in s.split("."):
+  try: out.append(int(p))
+  except Exception: out.append(0)
+ while len(out)<3: out.append(0)
+ return tuple(out[:3])
+try:
+ req=urllib.request.Request("https://api.github.com/repos/Faint6005/bloodlan/releases/latest",headers={"Accept":"application/vnd.github+json","User-Agent":"bloodlan-updater"})
+ with urllib.request.urlopen(req,timeout=4) as r:
+  d=json.loads(r.read(65536).decode("utf-8","ignore"))
+ tag=str(d.get("tag_name","")).strip()
+ lat=tag.lstrip("vV")
+ url=str(d.get("html_url","https://github.com/Faint6005/bloodlan/releases/latest"))
+ apk=""
+ for a in d.get("assets",[]):
+  u=str(a.get("browser_download_url",""))
+  if u.endswith(".apk"): apk=u; break
+ avail=bool(lat) and ver_tuple(lat)>ver_tuple(cur)
+ print(json.dumps({"ok":True,"current":cur,"latest":lat,"update_available":avail,"url":url,"apk_url":apk}))
+except Exception:
+ print(json.dumps({"ok":False,"current":cur,"update_available":False}))"#
+        let cmd = std.sys.Command {
+            program: "python3",
+            args: ["-c", py, VERSION],
+            cwd: "",
+            stdout: .Capture,
+            stderr: .Null,
+            timeout_ns: 6_000_000_000,
+        }
+        let u_res = try std.sys.run_bytes(cmd, 8192)
+        let body = match u_res {
+            .Ok(o) => {
+                let s = ((try std.text.from_utf8(o.stdout)).ok() ?? "").trim()
+                if s.starts_with("{") {
+                    if (try std.json.Value.parse(s)).ok() is .Some(uv) {
+                        let lat = json_str_field(uv, "latest")
+                        if !lat.is_empty() {
+                            st.known_latest_ver = lat
+                        }
+                    }
+                    s
+                } else {
+                    "{\"ok\":false,\"update_available\":false}"
+                }
+            },
+            .Err(_) => "{\"ok\":false,\"update_available\":false}",
+        }
+        resp = http_json("200 OK", body)
     } else if req.method == "GET" && req.path == "/api/messages" {
         let since_raw = query_param(req.query, "since") ?? "0"
         let since = (try std.num.parse_u64(since_raw)).ok() ?? 0
@@ -996,7 +1219,7 @@ priv fn handle_http_conn(
             let script = "nohup xdg-open \"$1\" >/dev/null 2>&1 </dev/null &"
             let cmd = std.sys.Command {
                 program: "sh",
-                args: ["-c", script, "lanmsg-open", move open_target],
+                args: ["-c", script, "bloodlan-open", move open_target],
                 cwd: "",
                 stdout: .Null,
                 stderr: .Null,
@@ -1034,12 +1257,14 @@ pub fn run_daemon(cfg: DaemonConfig) -> u8 needs { std.sys.Clock, std.sys.Env, s
         peers: [],
         aliases: move aliases,
         messages: move hist,
+        previews: [],
         call: idle_call_state(),
         next_seq: next_seq,
         msg_counter: 0,
         notify_enabled: cfg.notify,
         active_chat: "",
         active_chat_ts_ms: 0,
+        known_latest_ver: VERSION,
     }
     let _ = st.prune_expired_voice_notes(now_ms())
     for raw_peer in cfg.initial_peers {
@@ -1052,7 +1277,7 @@ pub fn run_daemon(cfg: DaemonConfig) -> u8 needs { std.sys.Clock, std.sys.Env, s
     let tcp_addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.UNSPECIFIED, port: cfg.tcp_port }
     let tcp_fd = std.sys.Net.listen(tcp_addr, listen_opts) catch {
         std.sys.IoError { path, .. } => {
-            std.sys.Stdio.eprintln("lanmsg: failed to listen TCP on :${cfg.tcp_port} ($path)")
+            std.sys.Stdio.eprintln("bloodlan: failed to listen TCP on :${cfg.tcp_port} ($path)")
             return 1
         },
     }
@@ -1063,7 +1288,7 @@ pub fn run_daemon(cfg: DaemonConfig) -> u8 needs { std.sys.Clock, std.sys.Env, s
     let http_fd = std.sys.Net.listen(http_addr, listen_opts) catch {
         std.sys.IoError { path, .. } => {
             std.sys.Net.close_quiet(move tcp_fd)
-            std.sys.Stdio.eprintln("lanmsg: failed to listen HTTP on ${cfg.http_bind}:${cfg.http_port} ($path)")
+            std.sys.Stdio.eprintln("bloodlan: failed to listen HTTP on ${cfg.http_bind}:${cfg.http_port} ($path)")
             return 1
         },
     }
@@ -1108,7 +1333,7 @@ pub fn run_daemon(cfg: DaemonConfig) -> u8 needs { std.sys.Clock, std.sys.Env, s
     }
 
     let _ = try std.sys.Stdio.write_out(
-        "lanmsg daemon running: ${st.identity.name} (${st.identity.id})\n  TCP peer port: ${cfg.tcp_port}\n  Voice UDP:     ${cfg.audio_port}\n  Web UI / API:  http://${cfg.http_bind}:${cfg.http_port}/\n  Security:      plain Wi-Fi LAN (no encryption)\n",
+        "bloodlan daemon running: ${st.identity.name} (${st.identity.id})\n  TCP peer port: ${cfg.tcp_port}\n  Voice UDP:     ${cfg.audio_port}\n  Web UI / API:  http://${cfg.http_bind}:${cfg.http_port}/\n  Security:      plain Wi-Fi LAN (no encryption)\n",
     )
 
     let last_beacon: u64 = 0
@@ -1152,6 +1377,9 @@ pub fn run_daemon(cfg: DaemonConfig) -> u8 needs { std.sys.Clock, std.sys.Env, s
                         if di_res.addr is .V4 { ip, .. } {
                             let ip_s = ipv4_to_str(ip)
                             st.upsert_peer(h.id, h.name, ip_s, h.tcp_port, now_ms(), false)
+                            if !h.latest_ver.is_empty() && ver_gt(h.latest_ver, st.known_latest_ver) {
+                                st.known_latest_ver = h.latest_ver.clone()
+                            }
                         }
                     }
                 }
