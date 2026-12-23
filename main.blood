@@ -1,0 +1,324 @@
+namespace lanmsg
+
+priv fn print_help() needs { std.sys.Stdio } {
+    let txt = """
+Usage: lanmsg <command> [OPTIONS]
+
+LAN Wi-Fi peer-to-peer messenger (plain LAN, no encryption).
+
+Commands:
+  daemon            Run the background node (UDP discovery + TCP + HTTP UI)
+  start             Start the daemon in the background
+  stop              Stop the running daemon
+  status            Show daemon status
+  peers             List discovered/online peers
+  send TEXT...      Send a message (--to PEER_ID|all)
+  log               Show recent message history (--to PEER_ID|all)
+  call --to ID      Start a voice call with a peer
+  answer            Accept an incoming voice call
+  hangup            Reject or end the current voice call
+  call-status       Show current voice call status
+  ui                Print the local Web UI URL
+  install-service   Install a systemd user service for Linux auto-start
+
+Options:
+  --name NAME       Display name on the Wi-Fi network
+  --port PORT       TCP peer message port (default: 45889)
+  --http-port PORT  Local HTTP API/Web UI port (default: 45890)
+  --mcast-port PORT UDP multicast discovery port (default: 45888, 0 disables)
+  --audio-port PORT UDP voice call port (default: tcp_port + 2)
+  --no-audio-udp    Signal voice calls only (let host app handle UDP audio)
+  --bind-http IP    HTTP bind address (default: 127.0.0.1)
+  --data-dir DIR    Data/history directory (default: ~/.local/share/lanmsg)
+  --peer HOST:PORT  Add a manual peer (repeatable)
+  --to ID|all       Message target for send/log (default: all)
+  --no-notify       Disable notify-send desktop popups
+  -V, --version     Show version
+  -h, --help        Show this help
+"""
+    let _ = try std.sys.Stdio.write_out(txt)
+}
+
+priv fn http_client_req(http_port: u16, method: str, path: str, body: str) -> str needs { std.sys.Clock, std.sys.Net } fails { LanError } {
+    let ip = ipv4_from_octets(127, 0, 0, 1)
+    let addr = std.sys.SocketAddr.V4 { ip: ip, port: http_port }
+    let timeout = std.os.Timespec { sec: 2, nsec: 0 }
+    let fd = std.sys.Net.connect(addr, .Some(timeout)) catch {
+        std.sys.IoError { .. } => fail make_err("lanmsg daemon is not running on 127.0.0.1:$http_port (try `lanmsg start`)"),
+    }
+    let req = if body.is_empty() {
+        "$method $path HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+    } else {
+        "$method $path HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body"
+    }
+    let sent = try std.sys.Net.send(fd, req)
+    if sent is .Err(_) {
+        std.sys.Net.close_quiet(move fd)
+        fail make_err("failed to send request to daemon")
+    }
+    let buf = std.bytes.Bytes.new()
+    loop {
+        let got = std.sys.Net.recv(fd, mut buf) catch {
+            std.sys.IoError { .. } => break,
+        }
+        if got == 0 {
+            break
+        }
+    }
+    std.sys.Net.close_quiet(move fd)
+    let raw = bytes_to_str_lossy(buf.view_of())
+    let sep = (try raw.find("\r\n\r\n")).ok()
+    if sep is .Some(pos) {
+        let bv: view str = raw[(pos + 4)..raw.len()]
+        return bv.to_owned()
+    }
+    raw
+}
+
+priv fn parse_u16_flag(raw: str, flag: str) -> u16 fails { LanError } {
+    std.num.parse_u16(raw) catch {
+        std.Malformed { .. } => fail make_err("invalid $flag value: '$raw'"),
+        std.Overflow { .. } => fail make_err("invalid $flag value: '$raw'"),
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.is_empty() {
+        print_help()
+        return 0
+    }
+    let cmd = args[0].clone()
+    if cmd == "-h" || cmd == "--help" || cmd == "help" {
+        print_help()
+        return 0
+    }
+    if cmd == "-V" || cmd == "--version" || cmd == "version" {
+        let _ = try std.sys.Stdio.write_out("lanmsg $VERSION\n")
+        return 0
+    }
+
+    let data_dir = default_data_dir()
+    let name: Option<str> = .None
+    let tcp_port: u16 = DEFAULT_TCP_PORT
+    let http_port: u16 = DEFAULT_HTTP_PORT
+    let mcast_port: u16 = DEFAULT_MCAST_PORT
+    let audio_port_opt: Option<u16> = .None
+    let bind_audio_udp: bool = true
+    let http_bind: str = "127.0.0.1"
+    let notify: bool = true
+    let peers: Vec<str> = []
+    let target: str = "all"
+    let rest: Vec<str> = []
+
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        if a == "--name" && i + 1 < args.len() {
+            name = .Some(args[i + 1].clone())
+            i += 2
+        } else if a == "--port" && i + 1 < args.len() {
+            let p = parse_u16_flag(args[i + 1], "--port") catch {
+                LanError { message } => { std.sys.Stdio.eprintln("Error: $message"); return 2 },
+            }
+            tcp_port = p
+            i += 2
+        } else if a == "--http-port" && i + 1 < args.len() {
+            let p = parse_u16_flag(args[i + 1], "--http-port") catch {
+                LanError { message } => { std.sys.Stdio.eprintln("Error: $message"); return 2 },
+            }
+            http_port = p
+            i += 2
+        } else if a == "--mcast-port" && i + 1 < args.len() {
+            let p = parse_u16_flag(args[i + 1], "--mcast-port") catch {
+                LanError { message } => { std.sys.Stdio.eprintln("Error: $message"); return 2 },
+            }
+            mcast_port = p
+            i += 2
+        } else if a == "--audio-port" && i + 1 < args.len() {
+            let p = parse_u16_flag(args[i + 1], "--audio-port") catch {
+                LanError { message } => { std.sys.Stdio.eprintln("Error: $message"); return 2 },
+            }
+            audio_port_opt = .Some(p)
+            i += 2
+        } else if a == "--bind-http" && i + 1 < args.len() {
+            http_bind = args[i + 1].clone()
+            i += 2
+        } else if a == "--data-dir" && i + 1 < args.len() {
+            data_dir = args[i + 1].clone()
+            i += 2
+        } else if a == "--peer" && i + 1 < args.len() {
+            peers.push(args[i + 1].clone())
+            i += 2
+        } else if a == "--to" && i + 1 < args.len() {
+            target = args[i + 1].clone()
+            i += 2
+        } else if a == "--no-notify" {
+            notify = false
+            i += 1
+        } else if a == "--no-audio-udp" {
+            bind_audio_udp = false
+            i += 1
+        } else if a == "-h" || a == "--help" {
+            print_help()
+            return 0
+        } else {
+            rest.push(a.clone())
+            i += 1
+        }
+    }
+
+    let audio_port: u16 = audio_port_opt ?? (tcp_port + 2)
+    if cmd == "daemon" {
+        return run_daemon(DaemonConfig {
+            data_dir: move data_dir,
+            name: move name,
+            tcp_port: tcp_port,
+            http_port: http_port,
+            mcast_port: mcast_port,
+            audio_port: audio_port,
+            bind_audio_udp: bind_audio_udp,
+            http_bind: move http_bind,
+            notify: notify,
+            initial_peers: move peers,
+        })
+    }
+    if cmd == "start" {
+        let _ = try std.sys.Fs.make_dir_all(data_dir)
+        let log_path = std.path.join(data_dir, "daemon.log")
+        let exe = (try std.sys.Process.self_path()).ok() ?? "lanmsg"
+        let extra = ""
+        if name is .Some(n) {
+            extra.push(" --name '$n'")
+        }
+        if !notify {
+            extra.push(" --no-notify")
+        }
+        for p in peers {
+            extra.push(" --peer '$p'")
+        }
+        let sh_cmd = "nohup '$exe' daemon --data-dir '$data_dir' --port $tcp_port --http-port $http_port --mcast-port $mcast_port --audio-port $audio_port --bind-http '$http_bind'$extra >>'$log_path' 2>&1 </dev/null &"
+        let sc = std.sys.Command {
+            program: "sh",
+            args: ["-c", move sh_cmd],
+            cwd: "",
+            stdout: .Null,
+            stderr: .Capture,
+            timeout_ns: 5_000_000_000,
+        }
+        let _ = try std.sys.run_bytes(sc, 4096)
+        std.sys.Clock.sleep(std.time.millis(250))
+        let st_body = http_client_req(http_port, "GET", "/api/status", "") catch {
+            LanError { message } => { std.sys.Stdio.eprintln("Error: $message"); return 1 },
+        }
+        let _ = try std.sys.Stdio.write_out("Started lanmsg in background.\nWeb UI: http://$http_bind:$http_port/\nStatus: $st_body\n")
+        return 0
+    }
+    if cmd == "stop" {
+        let body = http_client_req(http_port, "POST", "/api/stop", "{}") catch {
+            LanError { message } => { std.sys.Stdio.eprintln("Error: $message"); return 1 },
+        }
+        let _ = try std.sys.Stdio.write_out("Stopped lanmsg daemon ($body)\n")
+        return 0
+    }
+    if cmd == "status" {
+        let body = http_client_req(http_port, "GET", "/api/status", "") catch {
+            LanError { message } => { std.sys.Stdio.eprintln("Error: $message"); return 1 },
+        }
+        let _ = try std.sys.Stdio.write_out("$body\n")
+        return 0
+    }
+    if cmd == "peers" {
+        let body = http_client_req(http_port, "GET", "/api/peers", "") catch {
+            LanError { message } => { std.sys.Stdio.eprintln("Error: $message"); return 1 },
+        }
+        let _ = try std.sys.Stdio.write_out("$body\n")
+        return 0
+    }
+    if cmd == "send" {
+        if rest.is_empty() {
+            std.sys.Stdio.eprintln("Error: usage: lanmsg send [--to ID|all] MESSAGE...")
+            return 2
+        }
+        let text = std.text.join(rest, " ")
+        let payload = "{\"to\":\"${json_escape(target)}\",\"text\":\"${json_escape(text)}\"}"
+        let body = http_client_req(http_port, "POST", "/api/send", payload) catch {
+            LanError { message } => { std.sys.Stdio.eprintln("Error: $message"); return 1 },
+        }
+        let _ = try std.sys.Stdio.write_out("$body\n")
+        return 0
+    }
+    if cmd == "log" {
+        let path = if target.is_empty() { "/api/messages" } else { "/api/messages?peer=$target" }
+        let body = http_client_req(http_port, "GET", path, "") catch {
+            LanError { message } => { std.sys.Stdio.eprintln("Error: $message"); return 1 },
+        }
+        let _ = try std.sys.Stdio.write_out("$body\n")
+        return 0
+    }
+    if cmd == "call" {
+        if target == "all" || target.is_empty() {
+            std.sys.Stdio.eprintln("Error: usage: lanmsg call --to PEER_ID")
+            return 2
+        }
+        let payload = "{\"to\":\"${json_escape(target)}\"}"
+        let body = http_client_req(http_port, "POST", "/api/call/start", payload) catch {
+            LanError { message } => { std.sys.Stdio.eprintln("Error: $message"); return 1 },
+        }
+        let _ = try std.sys.Stdio.write_out("$body\n")
+        return 0
+    }
+    if cmd == "answer" {
+        let body = http_client_req(http_port, "POST", "/api/call/accept", "{}") catch {
+            LanError { message } => { std.sys.Stdio.eprintln("Error: $message"); return 1 },
+        }
+        let _ = try std.sys.Stdio.write_out("$body\n")
+        return 0
+    }
+    if cmd == "hangup" {
+        let body = http_client_req(http_port, "POST", "/api/call/end", "{}") catch {
+            LanError { message } => { std.sys.Stdio.eprintln("Error: $message"); return 1 },
+        }
+        let _ = try std.sys.Stdio.write_out("$body\n")
+        return 0
+    }
+    if cmd == "call-status" {
+        let body = http_client_req(http_port, "GET", "/api/call/status", "") catch {
+            LanError { message } => { std.sys.Stdio.eprintln("Error: $message"); return 1 },
+        }
+        let _ = try std.sys.Stdio.write_out("$body\n")
+        return 0
+    }
+    if cmd == "ui" {
+        let _ = try std.sys.Stdio.write_out("http://$http_bind:$http_port/\n")
+        return 0
+    }
+    if cmd == "install-service" {
+        let home = std.sys.Env.var("HOME") ?? "."
+        let unit_dir = std.path.join(home, ".config/systemd/user")
+        let _ = try std.sys.Fs.make_dir_all(unit_dir)
+        let unit_path = std.path.join(unit_dir, "lanmsg.service")
+        let exe = (try std.sys.Process.self_path()).ok() ?? "$home/.local/bin/lanmsg"
+        let unit = """
+[Unit]
+Description=lanmsg LAN Wi-Fi messenger daemon
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=$exe daemon --port $tcp_port --http-port $http_port --mcast-port $mcast_port
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+"""
+        std.sys.write_text(unit_path, unit) catch {
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Error: failed to write $unit_path"); return 1 },
+        }
+        let _ = try std.sys.Stdio.write_out("Wrote $unit_path\nEnable with: systemctl --user enable --now lanmsg\n")
+        return 0
+    }
+    std.sys.Stdio.eprintln("Unknown command: $cmd (try --help)")
+    2
+}

@@ -1,0 +1,1409 @@
+namespace lanmsg_gui
+
+// Dark Material 3 Linux GUI in pure Blood (GTK3 + AppIndicator + GStreamer).
+// Narrow 250 px sidebar, directional 3px bubble tails, symbolic icons, smart scroll,
+// clipboard image preview bar, and safe error handling.
+
+priv struct MediaHandle {
+    pub action_key: str,
+    pub playbin: std.ffi.MutPtr<u8>,
+    pub btn: std.ffi.MutPtr<u8>,
+    pub playing: bool,
+}
+
+priv struct GuiApp {
+    pub http_port: u16,
+    pub data_dir: str,
+    pub evq: std.ffi.MutPtr<u8>,
+    pub fn_push: std.ffi.MutPtr<u8>,
+    pub clipboard: std.ffi.MutPtr<u8>,
+    pub window: std.ffi.MutPtr<u8>,
+    pub paned: std.ffi.MutPtr<u8>,
+    pub header: std.ffi.MutPtr<u8>,
+    pub tray_status: std.ffi.MutPtr<u8>,
+    pub peer_scroll: std.ffi.MutPtr<u8>,
+    pub peers_box: std.ffi.MutPtr<u8>,
+    pub chip_all: std.ffi.MutPtr<u8>,
+    pub chip_online: std.ffi.MutPtr<u8>,
+    pub chip_room: std.ffi.MutPtr<u8>,
+    pub ip_entry: std.ffi.MutPtr<u8>,
+    pub chat_avatar: std.ffi.MutPtr<u8>,
+    pub chat_title: std.ffi.MutPtr<u8>,
+    pub chat_subtitle: std.ffi.MutPtr<u8>,
+    pub call_btn: std.ffi.MutPtr<u8>,
+    pub call_banner: std.ffi.MutPtr<u8>,
+    pub call_label: std.ffi.MutPtr<u8>,
+    pub call_accept_btn: std.ffi.MutPtr<u8>,
+    pub call_reject_btn: std.ffi.MutPtr<u8>,
+    pub call_end_btn: std.ffi.MutPtr<u8>,
+    pub attach_bar: std.ffi.MutPtr<u8>,
+    pub attach_thumb_box: std.ffi.MutPtr<u8>,
+    pub attach_label: std.ffi.MutPtr<u8>,
+    pub pending_attach_path: str,
+    pub msg_scroll: std.ffi.MutPtr<u8>,
+    pub msg_box: std.ffi.MutPtr<u8>,
+    pub msg_entry: std.ffi.MutPtr<u8>,
+    pub mic_btn: std.ffi.MutPtr<u8>,
+    pub toast_lbl: std.ffi.MutPtr<u8>,
+    pub toast_until_ns: u64,
+    pub tz_offset_secs: i64,
+    pub peer_filter: str,
+    pub selected_peer: str,
+    pub selected_name: str,
+    pub selected_sub: str,
+    pub peers: Vec<PeerItem>,
+    pub messages: Vec<MsgItem>,
+    pub call: CallInfo,
+    pub voice: VoiceInfo,
+    pub media: Vec<MediaHandle>,
+    pub last_peers_sig: str,
+    pub last_msgs_sig: str,
+    pub msgs_dirty: bool,
+    pub last_w: i32,
+    pub last_h: i32,
+    pub scr_w: i32,
+    pub scr_h: i32,
+    pub size_dirty_at_ns: u64,
+    pub scroll_pending: bool,
+    pub force_scroll: bool,
+    pub quitting: bool,
+}
+
+priv fn reset_scroll_box(scroll: std.ffi.MutPtr<u8>, spacing: i32, cls: std.ffi.CStr) -> std.ffi.MutPtr<u8> needs { Gtk } {
+    if Gtk.bin_get_child(scroll) is .Some(old) {
+        Gtk.widget_destroy(old)
+    }
+    let box_w = Gtk.box_new(GTK_ORIENTATION_VERTICAL, spacing)
+    if !((try cls.to_str()).ok() ?? "").is_empty() {
+        add_class(box_w, cls)
+    }
+    Gtk.container_add(scroll, box_w)
+    box_w
+}
+
+priv fn stop_all_media(mut app: GuiApp) needs { Gst, GObj } {
+    for i in 0u64..app.media.len() {
+        let pb = app.media[i].playbin
+        if ptr_nonzero(pb) {
+            let _ = Gst.element_set_state(pb, GST_STATE_NULL)
+            GObj.unref(pb)
+        }
+    }
+    app.media.clear()
+}
+
+priv fn any_media_playing(app: GuiApp) -> bool {
+    for m in app.media {
+        if m.playing {
+            return true
+        }
+    }
+    false
+}
+
+priv fn make_label(text: str, cls: std.ffi.CStr, xalign: f32) -> std.ffi.MutPtr<u8> needs { Gtk } {
+    let lbl = provide { std.mem.Arena } {
+        Gtk.label_new(cstr_of(text))
+    }
+    add_class(lbl, cls)
+    Gtk.label_set_xalign(lbl, xalign)
+    lbl
+}
+
+priv fn first_initial(name: str) -> str {
+    let t = name.trim()
+    if t.is_empty() {
+        return "D"
+    }
+    let b = t.byte(0)
+    if b >= 'a' && b <= 'z' {
+        let up = b - 32
+        return (try std.text.from_utf8([up])).ok() ?? "D"
+    }
+    let end = if t.is_char_boundary(1) { 1u64 } else { t.floor_char_boundary(t.len()) }
+    if end > 0 && end <= t.len() {
+        let v: view str = t[0..end]
+        return v.to_owned()
+    }
+    "D"
+}
+
+priv fn poll_media_eos(mut app: GuiApp) needs { Gtk, Gst } {
+    for i in 0u64..app.media.len() {
+        if !app.media[i].playing {
+            continue
+        }
+        let pb = app.media[i].playbin
+        if !ptr_nonzero(pb) {
+            continue
+        }
+        if Gst.element_get_bus(pb) is .Some(bus) {
+            if Gst.bus_pop_filtered(bus, 1) is .Some(msg) {
+                Gst.message_unref(msg)
+                let _ = Gst.element_set_state(pb, GST_STATE_NULL)
+                app.media[i].playing = false
+                set_button_icon(app.media[i].btn, c"media-playback-start-symbolic")
+            }
+            Gst.object_unref(bus)
+        }
+    }
+}
+
+priv fn make_avatar(name: str, cls: std.ffi.CStr, size: i32) -> std.ffi.MutPtr<u8> needs { Gtk } {
+    let lbl = make_label(first_initial(name), cls, 0.5)
+    Gtk.widget_set_size_request(lbl, size, size)
+    Gtk.widget_set_valign(lbl, GTK_ALIGN_CENTER)
+    lbl
+}
+
+priv fn make_avatar_with_presence(name: str, cls: std.ffi.CStr, size: i32, online: bool) -> std.ffi.MutPtr<u8> needs { Gtk } {
+    let ov = Gtk.overlay_new()
+    let av = make_avatar(name, cls, size)
+    Gtk.container_add(ov, av)
+    if online {
+        let dot = Gtk.box_new(GTK_ORIENTATION_HORIZONTAL, 0)
+        add_class(dot, c"avatar-online-badge")
+        Gtk.widget_set_size_request(dot, 10, 10)
+        Gtk.widget_set_halign(dot, GTK_ALIGN_END)
+        Gtk.widget_set_valign(dot, GTK_ALIGN_END)
+        Gtk.overlay_add_overlay(ov, dot)
+        Gtk.overlay_set_overlay_pass_through(ov, dot, 1)
+    }
+    ov
+}
+
+priv fn make_button(label: str, cls: std.ffi.CStr, action: str, evq: std.ffi.MutPtr<u8>, fn_push: std.ffi.MutPtr<u8>) -> std.ffi.MutPtr<u8> needs { Gtk, GObj } {
+    let btn = provide { std.mem.Arena } {
+        Gtk.button_new_with_label(cstr_of(label))
+    }
+    if !((try cls.to_str()).ok() ?? "").is_empty() {
+        add_class(btn, cls)
+    }
+    connect_click(btn, action, evq, fn_push)
+    btn
+}
+
+priv fn make_icon_button(icon_name: std.ffi.CStr, tooltip: std.ffi.CStr, cls: std.ffi.CStr, action: str, evq: std.ffi.MutPtr<u8>, fn_push: std.ffi.MutPtr<u8>) -> std.ffi.MutPtr<u8> needs { Gtk, GObj } {
+    let btn = Gtk.button_new_from_icon_name(icon_name, GTK_ICON_SIZE_BUTTON)
+    Gtk.widget_set_tooltip_text(btn, tooltip)
+    add_class(btn, cls)
+    connect_click(btn, action, evq, fn_push)
+    btn
+}
+
+priv fn set_button_icon(btn: std.ffi.MutPtr<u8>, icon_name: std.ffi.CStr) needs { Gtk } {
+    let img = Gtk.image_new_from_icon_name(icon_name, GTK_ICON_SIZE_BUTTON)
+    Gtk.button_set_image(btn, img)
+    Gtk.button_set_always_show_image(btn, 1)
+}
+
+priv fn show_toast(mut app: GuiApp, msg: str, is_err: bool) needs { std.sys.Clock, Gtk } {
+    remove_class(app.toast_lbl, c"toast")
+    remove_class(app.toast_lbl, c"toast-err")
+    add_class(app.toast_lbl, if is_err { c"toast-err" } else { c"toast" })
+    provide { std.mem.Arena } {
+        Gtk.label_set_text(app.toast_lbl, cstr_of(msg))
+    }
+    Gtk.widget_show(app.toast_lbl)
+    app.toast_until_ns = std.sys.Clock.now() + 2_600_000_000
+}
+
+priv fn apply_css() needs { Gtk } {
+    let prov = Gtk.css_provider_new()
+    let css = app_css()
+    provide { std.mem.Arena } {
+        let _ = Gtk.css_provider_load_from_data(prov, cstr_of(css), css.len().to_i64(), .None)
+    }
+    let scr = Gtk.screen_get_default()
+    if ptr_nonzero(scr) {
+        Gtk.style_context_add_provider_for_screen(scr, prov, GTK_STYLE_PROVIDER_PRIORITY_APPLICATION)
+    }
+}
+
+priv fn set_chip_active(btn: std.ffi.MutPtr<u8>, active: bool) needs { Gtk } {
+    if active {
+        remove_class(btn, c"chip")
+        add_class(btn, c"chip-active")
+    } else {
+        remove_class(btn, c"chip-active")
+        add_class(btn, c"chip")
+    }
+}
+
+priv fn update_filter_chips(app: GuiApp) needs { Gtk } {
+    set_chip_active(app.chip_all, app.peer_filter == "all")
+    set_chip_active(app.chip_online, app.peer_filter == "online")
+    set_chip_active(app.chip_room, app.peer_filter == "room")
+}
+
+priv fn last_msg_for_peer(msgs: Vec<MsgItem>, peer_id: str, tz_offset_secs: i64) -> (str, str) {
+    let idx = msgs.len()
+    while idx > 0 {
+        idx -= 1
+        let m = msgs[idx]
+        let belongs = if peer_id == "all" {
+            m.to_id == "all"
+        } else {
+            m.to_id != "all" && (m.to_id == peer_id || m.from_id == peer_id)
+        }
+        if belongs {
+            let preview = if m.kind == "image" {
+                "Image"
+            } else if m.kind == "video" {
+                "Video"
+            } else if m.kind == "audio" {
+                "Voice note"
+            } else if m.kind == "file" {
+                m.file_name.clone()
+            } else {
+                m.text.clone()
+            }
+            let pref = if m.outgoing { "You: " } else { "" }
+            return ("$pref$preview", format_ts_hhmm(m.ts, tz_offset_secs))
+        }
+    }
+    ("", "")
+}
+
+priv fn make_peer_row_btn(
+    id: str,
+    title: str,
+    fallback_sub: str,
+    preview: str,
+    time_s: str,
+    is_room: bool,
+    online: bool,
+    active: bool,
+    evq: std.ffi.MutPtr<u8>,
+    fn_push: std.ffi.MutPtr<u8>,
+) -> std.ffi.MutPtr<u8> needs { Gtk, GObj } {
+    let btn = Gtk.button_new()
+    add_class(btn, if active { c"peer-row-active" } else { c"peer-row" })
+    connect_click(btn, "peer:$id", evq, fn_push)
+
+    let row = Gtk.box_new(GTK_ORIENTATION_HORIZONTAL, 10)
+    let av = make_avatar_with_presence(title, if is_room { c"avatar-room" } else { c"avatar" }, 38, online && !is_room)
+    Gtk.box_pack_start(row, av, 0, 0, 0)
+
+    let col = Gtk.box_new(GTK_ORIENTATION_VERTICAL, 2)
+    let top_row = Gtk.box_new(GTK_ORIENTATION_HORIZONTAL, 4)
+    let name_lbl = make_label(title, c"peer-name", 0.0)
+    Gtk.label_set_ellipsize(name_lbl, PANGO_ELLIPSIZE_END)
+    Gtk.box_pack_start(top_row, name_lbl, 1, 1, 0)
+    if !time_s.is_empty() {
+        let tl = make_label(time_s, c"peer-time", 1.0)
+        Gtk.box_pack_end(top_row, tl, 0, 0, 0)
+    }
+    Gtk.box_pack_start(col, top_row, 0, 1, 0)
+
+    let sub_text = if preview.is_empty() { fallback_sub } else { preview }
+    let sub_lbl = make_label(sub_text, if active { c"peer-preview-active" } else { c"peer-preview" }, 0.0)
+    Gtk.label_set_ellipsize(sub_lbl, PANGO_ELLIPSIZE_END)
+    Gtk.box_pack_start(col, sub_lbl, 0, 1, 0)
+
+    Gtk.box_pack_start(row, col, 1, 1, 0)
+    Gtk.container_add(btn, row)
+    btn
+}
+
+priv fn render_peers(mut app: GuiApp) needs { Gtk, GObj } {
+    app.peers_box = reset_scroll_box(app.peer_scroll, 3, c"sidebar-scroll")
+    update_filter_chips(app)
+
+    if app.peer_filter == "all" || app.peer_filter == "room" {
+        let (pv, tm) = last_msg_for_peer(app.messages, "all", app.tz_offset_secs)
+        let rb = make_peer_row_btn(
+            "all",
+            "Wi-Fi Room",
+            "Everyone on Wi-Fi",
+            pv,
+            tm,
+            true,
+            true,
+            app.selected_peer == "all",
+            app.evq,
+            app.fn_push,
+        )
+        Gtk.box_pack_start(app.peers_box, rb, 0, 1, 0)
+    }
+
+    if app.peer_filter != "room" {
+        let shown_devices: u64 = 0
+        for p in app.peers {
+            if app.peer_filter == "online" && !p.online {
+                continue
+            }
+            shown_devices += 1
+            let dot = if p.online { "Online" } else { "Offline" }
+            let disp = if p.name.is_empty() { p.ip.clone() } else { p.name.clone() }
+            let (pv, tm) = last_msg_for_peer(app.messages, p.id, app.tz_offset_secs)
+            let b = make_peer_row_btn(
+                p.id,
+                disp,
+                "$dot · ${p.ip}",
+                pv,
+                tm,
+                false,
+                p.online,
+                app.selected_peer == p.id,
+                app.evq,
+                app.fn_push,
+            )
+            Gtk.box_pack_start(app.peers_box, b, 0, 1, 0)
+        }
+        if shown_devices == 0 {
+            let hint = make_label(
+                if app.peer_filter == "online" { "No online devices." } else { "No devices yet. Enter an IP below." },
+                c"empty-hint",
+                0.0,
+            )
+            Gtk.label_set_line_wrap(hint, 1)
+            Gtk.widget_set_margin_top(hint, 10)
+            Gtk.widget_set_margin_start(hint, 8)
+            Gtk.box_pack_start(app.peers_box, hint, 0, 0, 0)
+        }
+    }
+    Gtk.widget_show_all(app.peers_box)
+}
+
+priv fn make_media_player(file_path: str, is_video: bool, action_key: str, evq: std.ffi.MutPtr<u8>, fn_push: std.ffi.MutPtr<u8>) -> (std.ffi.MutPtr<u8>, Option<MediaHandle>) needs { Gtk, GObj, GLib, Gst } {
+    let wrap = Gtk.box_new(GTK_ORIENTATION_VERTICAL, 6)
+    let .Some(playbin) = Gst.element_factory_make(c"playbin", c"lanmsg-play") else {
+        return (wrap, .None)
+    }
+    gobj_set_str(playbin, c"uri", "file://$file_path")
+
+    if is_video {
+        if Gst.element_factory_make(c"gtksink", c"lanmsg-sink") is .Some(sink) {
+            gobj_set_obj(playbin, c"video-sink", sink)
+            let vw = gobj_get_obj(sink, c"widget")
+            if ptr_nonzero(vw) {
+                Gtk.widget_set_size_request(vw, 320, 180)
+                Gtk.box_pack_start(wrap, vw, 0, 0, 0)
+            }
+        }
+    }
+
+    let ctrl = Gtk.box_new(GTK_ORIENTATION_HORIZONTAL, 10)
+    let btn_play = make_icon_button(
+        c"media-playback-start-symbolic",
+        if is_video { c"Play or pause video" } else { c"Play or pause voice note" },
+        c"media-btn",
+        "media:$action_key",
+        evq,
+        fn_push,
+    )
+    Gtk.box_pack_start(ctrl, btn_play, 0, 0, 0)
+    if !is_video {
+        let wave = make_label("▁▃▆▄▇▅▂▆▃▅▇▄▂▅▃", c"voice-wave", 0.0)
+        Gtk.box_pack_start(ctrl, wave, 1, 1, 0)
+    } else {
+        let lbl = make_label("Video", c"msg-meta", 0.0)
+        Gtk.box_pack_start(ctrl, lbl, 0, 0, 0)
+    }
+    Gtk.box_pack_start(wrap, ctrl, 0, 1, 0)
+
+    let mh = MediaHandle {
+        action_key: action_key.clone(),
+        playbin: playbin,
+        btn: btn_play,
+        playing: false,
+    }
+    (wrap, .Some(move mh))
+}
+
+priv fn should_autoscroll(app: GuiApp) -> bool needs { Gtk } {
+    if app.force_scroll {
+        return true
+    }
+    let adj = Gtk.scrolled_window_get_vadjustment(app.msg_scroll)
+    if !ptr_nonzero(adj) {
+        return true
+    }
+    let upper = Gtk.adjustment_get_upper(adj)
+    let page = Gtk.adjustment_get_page_size(adj)
+    let val = Gtk.adjustment_get_value(adj)
+    (upper - page - val) < 140.0
+}
+
+priv fn sender_key(m: MsgItem) -> str {
+    if m.outgoing {
+        "__me__"
+    } else {
+        m.from_id.clone()
+    }
+}
+
+priv fn render_messages(mut app: GuiApp, allow_media_reset: bool) -> bool needs { Gtk, GObj, GLib, Pixbuf, Gst } {
+    if !allow_media_reset && any_media_playing(app) {
+        app.msgs_dirty = true
+        return false
+    }
+    app.msgs_dirty = false
+    let do_scroll = should_autoscroll(app)
+    app.force_scroll = false
+
+    stop_all_media(mut app)
+    app.msg_box = reset_scroll_box(app.msg_scroll, 2, c"msg-list")
+
+    // Push short conversations down toward the composer.
+    let spacer = Gtk.box_new(GTK_ORIENTATION_VERTICAL, 0)
+    Gtk.widget_set_vexpand(spacer, 1)
+    Gtk.box_pack_start(app.msg_box, spacer, 1, 1, 0)
+
+    let files_root = std.path.join(app.data_dir, "files")
+    let visible: Vec<u64> = []
+    for idx in 0u64..app.messages.len() {
+        let m = app.messages[idx]
+        let belongs = if app.selected_peer == "all" {
+            m.to_id == "all"
+        } else {
+            m.to_id != "all" && (m.to_id == app.selected_peer || m.from_id == app.selected_peer)
+        }
+        if belongs {
+            visible.push(idx)
+        }
+    }
+
+    if visible.is_empty() {
+        let empty_box = Gtk.box_new(GTK_ORIENTATION_VERTICAL, 10)
+        Gtk.widget_set_valign(empty_box, GTK_ALIGN_CENTER)
+        Gtk.widget_set_margin_bottom(empty_box, 40)
+        let e_ico = Gtk.image_new_from_icon_name(c"chat-message-new-symbolic", 6)
+        Gtk.box_pack_start(empty_box, e_ico, 0, 0, 0)
+        let empty = make_label("No messages yet. Write a message, paste an image, or attach a file.", c"empty-hint", 0.5)
+        Gtk.label_set_line_wrap(empty, 1)
+        Gtk.box_pack_start(empty_box, empty, 0, 0, 0)
+        Gtk.box_pack_start(app.msg_box, empty_box, 1, 0, 0)
+        Gtk.widget_show_all(app.msg_box)
+        return true
+    }
+
+    for vi in 0u64..visible.len() {
+        let idx = visible[vi]
+        let m = app.messages[idx]
+        let cur_k = sender_key(m)
+        let same_prev = if vi > 0 { sender_key(app.messages[visible[vi - 1]]) == cur_k } else { false }
+        let same_next = if vi + 1 < visible.len() { sender_key(app.messages[visible[vi + 1]]) == cur_k } else { false }
+
+        let kind = if m.kind.is_empty() { "text" } else { m.kind.clone() }
+        let full_path = if !m.stored_name.is_empty() {
+            std.path.join(files_root, m.stored_name)
+        } else {
+            ""
+        }
+
+        let row = Gtk.box_new(GTK_ORIENTATION_HORIZONTAL, 8)
+        Gtk.widget_set_margin_top(row, if same_prev { 1 } else { 7 })
+
+        if !m.outgoing {
+            if !same_next {
+                let av = make_avatar(if m.from_name.is_empty() { m.from_id } else { m.from_name }, c"avatar-sm", 28)
+                Gtk.widget_set_valign(av, GTK_ALIGN_END)
+                Gtk.box_pack_start(row, av, 0, 0, 0)
+            } else {
+                let av_gap = Gtk.box_new(GTK_ORIENTATION_HORIZONTAL, 0)
+                Gtk.widget_set_size_request(av_gap, 28, 1)
+                Gtk.box_pack_start(row, av_gap, 0, 0, 0)
+            }
+        }
+
+        let bubble = Gtk.box_new(GTK_ORIENTATION_VERTICAL, 3)
+        let bcls = if kind == "file" {
+            c"bubble-file"
+        } else if kind == "audio" {
+            c"bubble-voice"
+        } else if kind == "image" {
+            c"bubble-image"
+        } else if m.outgoing {
+            if same_prev && !same_next {
+                c"bubble-out-last"
+            } else if same_next {
+                c"bubble-out-mid"
+            } else {
+                c"bubble-out"
+            }
+        } else {
+            if same_prev && !same_next {
+                c"bubble-in-last"
+            } else if same_next {
+                c"bubble-in-mid"
+            } else {
+                c"bubble-in"
+            }
+        }
+        add_class(bubble, bcls)
+        Gtk.widget_set_halign(bubble, if m.outgoing { GTK_ALIGN_END } else { GTK_ALIGN_START })
+
+        if !m.outgoing && app.selected_peer == "all" && !same_prev {
+            let sname = if m.from_name.is_empty() { m.from_id } else { m.from_name }
+            let sl = make_label(sname, c"msg-sender", 0.0)
+            Gtk.box_pack_start(bubble, sl, 0, 0, 0)
+        }
+
+        let tm = format_ts_hhmm(m.ts, app.tz_offset_secs)
+        let ack = if m.outgoing {
+            if m.acked { " ✓" } else { " ·" }
+        } else {
+            ""
+        }
+
+        if kind == "image" && !full_path.is_empty() {
+            let pbuf_opt = provide { std.mem.Arena } {
+                Pixbuf.from_file_at_scale(cstr_of(full_path), 320, 240, 1, .None)
+            }
+            if pbuf_opt is .Some(pbuf) {
+                let img = Gtk.image_new_from_pixbuf(pbuf)
+                GObj.unref(pbuf)
+                Gtk.box_pack_start(bubble, img, 0, 0, 0)
+            }
+            let acts = Gtk.box_new(GTK_ORIENTATION_HORIZONTAL, 6)
+            Gtk.widget_set_margin_start(acts, 6)
+            Gtk.widget_set_margin_end(acts, 6)
+            Gtk.widget_set_margin_bottom(acts, 2)
+            let ob = make_icon_button(c"document-open-symbolic", c"Open image", c"copy-icon", "open:${m.stored_name}", app.evq, app.fn_push)
+            let cp = make_icon_button(c"edit-copy-symbolic", c"Copy image path", c"copy-icon", "copypath:${m.stored_name}", app.evq, app.fn_push)
+            let ml = make_label("$tm$ack", c"msg-meta", 1.0)
+            Gtk.box_pack_start(acts, ob, 0, 0, 0)
+            Gtk.box_pack_start(acts, cp, 0, 0, 0)
+            Gtk.box_pack_end(acts, ml, 0, 0, 0)
+            Gtk.box_pack_start(bubble, acts, 0, 1, 0)
+        } else if kind == "video" && !full_path.is_empty() {
+            let (player_box, mh_opt) = make_media_player(full_path, true, m.stored_name, app.evq, app.fn_push)
+            Gtk.box_pack_start(bubble, player_box, 0, 0, 0)
+            if mh_opt is .Some(mh) {
+                app.media.push(move mh)
+            }
+            let acts = Gtk.box_new(GTK_ORIENTATION_HORIZONTAL, 6)
+            let ob = make_icon_button(c"document-open-symbolic", c"Open video", c"copy-icon", "open:${m.stored_name}", app.evq, app.fn_push)
+            let cp = make_icon_button(c"edit-copy-symbolic", c"Copy video path", c"copy-icon", "copypath:${m.stored_name}", app.evq, app.fn_push)
+            let ml = make_label("${format_bytes(m.file_size)}  $tm$ack", c"msg-meta", 1.0)
+            Gtk.box_pack_start(acts, ob, 0, 0, 0)
+            Gtk.box_pack_start(acts, cp, 0, 0, 0)
+            Gtk.box_pack_end(acts, ml, 0, 0, 0)
+            Gtk.box_pack_start(bubble, acts, 0, 1, 0)
+        } else if kind == "audio" && !full_path.is_empty() {
+            let (player_box, mh_opt) = make_media_player(full_path, false, m.stored_name, app.evq, app.fn_push)
+            Gtk.box_pack_start(bubble, player_box, 0, 0, 0)
+            if mh_opt is .Some(mh) {
+                app.media.push(move mh)
+            }
+            let ml = make_label("Voice note · ${format_bytes(m.file_size)}  $tm$ack", c"msg-meta", 0.0)
+            Gtk.box_pack_start(bubble, ml, 0, 0, 0)
+        } else if kind == "file" && !m.stored_name.is_empty() {
+            let frow = Gtk.box_new(GTK_ORIENTATION_HORIZONTAL, 10)
+            let ob = make_icon_button(c"document-save-symbolic", c"Open file", c"media-btn", "open:${m.stored_name}", app.evq, app.fn_push)
+            Gtk.box_pack_start(frow, ob, 0, 0, 0)
+            let fcol = Gtk.box_new(GTK_ORIENTATION_VERTICAL, 2)
+            let ft = make_label(m.file_name, c"msg-text-out", 0.0)
+            Gtk.label_set_line_wrap(ft, 1)
+            Gtk.label_set_max_width_chars(ft, 36)
+            Gtk.box_pack_start(fcol, ft, 0, 0, 0)
+            let fm_row = Gtk.box_new(GTK_ORIENTATION_HORIZONTAL, 6)
+            let fm = make_label("${format_bytes(m.file_size)}  $tm$ack", c"msg-meta", 0.0)
+            let cp = make_icon_button(c"edit-copy-symbolic", c"Copy file path", c"copy-icon", "copypath:${m.stored_name}", app.evq, app.fn_push)
+            Gtk.box_pack_start(fm_row, fm, 1, 1, 0)
+            Gtk.box_pack_end(fm_row, cp, 0, 0, 0)
+            Gtk.box_pack_start(fcol, fm_row, 0, 1, 0)
+            Gtk.box_pack_start(frow, fcol, 1, 1, 0)
+            Gtk.box_pack_start(bubble, frow, 0, 1, 0)
+        } else {
+            // Compact inline row: text + subtle timestamp/ack + tiny copy icon.
+            let line = Gtk.box_new(GTK_ORIENTATION_HORIZONTAL, 8)
+            let tl = make_label(m.text, if m.outgoing { c"msg-text-out" } else { c"msg-text" }, 0.0)
+            Gtk.label_set_line_wrap(tl, 1)
+            Gtk.label_set_line_wrap_mode(tl, GTK_WRAP_WORD_CHAR)
+            Gtk.label_set_selectable(tl, 1)
+            Gtk.label_set_max_width_chars(tl, 50)
+            Gtk.box_pack_start(line, tl, 1, 1, 0)
+
+            let meta_row = Gtk.box_new(GTK_ORIENTATION_HORIZONTAL, 2)
+            Gtk.widget_set_valign(meta_row, GTK_ALIGN_END)
+            let meta = make_label("$tm$ack", c"msg-meta", 1.0)
+            let copy_b = make_icon_button(c"edit-copy-symbolic", c"Copy message", c"copy-icon", "copymsg:$idx", app.evq, app.fn_push)
+            Gtk.box_pack_start(meta_row, meta, 0, 0, 0)
+            Gtk.box_pack_start(meta_row, copy_b, 0, 0, 0)
+            Gtk.box_pack_end(line, meta_row, 0, 0, 0)
+            Gtk.box_pack_start(bubble, line, 0, 1, 0)
+        }
+
+        if m.outgoing {
+            Gtk.box_pack_end(row, bubble, 0, 0, 0)
+        } else {
+            Gtk.box_pack_start(row, bubble, 0, 0, 0)
+        }
+        Gtk.box_pack_start(app.msg_box, row, 0, 0, 0)
+    }
+
+    Gtk.widget_show_all(app.msg_box)
+    if do_scroll {
+        app.scroll_pending = true
+    }
+    true
+}
+
+priv fn update_call_banner(app: GuiApp) needs { Gtk } {
+    if app.call.phase == "idle" {
+        Gtk.widget_hide(app.call_banner)
+        return
+    }
+    let pname = if app.call.peer_name.is_empty() { app.call.peer_id } else { app.call.peer_name }
+    let label = if app.call.phase == "ringing" {
+        "Incoming voice call from $pname"
+    } else if app.call.phase == "outgoing" {
+        "Calling $pname..."
+    } else {
+        "On call with $pname  (RX ${app.call.rx_packets} / TX ${app.call.tx_packets})"
+    }
+    provide { std.mem.Arena } {
+        Gtk.label_set_text(app.call_label, cstr_of(label))
+    }
+    if app.call.phase == "ringing" {
+        Gtk.widget_show(app.call_accept_btn)
+        Gtk.widget_show(app.call_reject_btn)
+        Gtk.widget_hide(app.call_end_btn)
+    } else {
+        Gtk.widget_hide(app.call_accept_btn)
+        Gtk.widget_hide(app.call_reject_btn)
+        Gtk.widget_show(app.call_end_btn)
+    }
+    Gtk.widget_show(app.call_banner)
+}
+
+priv fn update_chat_header(app: GuiApp) needs { Gtk } {
+    remove_class(app.chat_avatar, c"avatar")
+    remove_class(app.chat_avatar, c"avatar-room")
+    add_class(app.chat_avatar, if app.selected_peer == "all" { c"avatar-room" } else { c"avatar" })
+    provide { std.mem.Arena } {
+        Gtk.label_set_text(app.chat_avatar, cstr_of(first_initial(app.selected_name)))
+        Gtk.label_set_text(app.chat_title, cstr_of(app.selected_name))
+        Gtk.label_set_text(app.chat_subtitle, cstr_of(app.selected_sub))
+    }
+    if app.selected_peer == "all" {
+        Gtk.widget_hide(app.call_btn)
+    } else {
+        Gtk.widget_show(app.call_btn)
+    }
+}
+
+priv fn update_mic_button(app: GuiApp) needs { Gtk } {
+    if app.voice.recording {
+        add_class(app.mic_btn, c"mic-recording")
+        remove_class(app.mic_btn, c"icon-btn")
+        set_button_icon(app.mic_btn, c"media-playback-stop-symbolic")
+        let secs = app.voice.elapsed_ms / 1000
+        provide { std.mem.Arena } {
+            Gtk.widget_set_tooltip_text(app.mic_btn, cstr_of("Recording ${secs}s. Click to stop and send."))
+        }
+    } else {
+        remove_class(app.mic_btn, c"mic-recording")
+        add_class(app.mic_btn, c"icon-btn")
+        set_button_icon(app.mic_btn, c"audio-input-microphone-symbolic")
+        Gtk.widget_set_tooltip_text(app.mic_btn, c"Record voice note")
+    }
+}
+
+priv fn select_peer(mut app: GuiApp, peer_id: str) needs { Gtk, GObj, GLib, Pixbuf, Gst } {
+    app.selected_peer = peer_id.clone()
+    app.force_scroll = true
+    if peer_id == "all" {
+        app.selected_name = "Wi-Fi Room"
+        app.selected_sub = "Everyone on Wi-Fi · Unencrypted LAN"
+    } else {
+        let found = for p in app.peers {
+            if p.id == peer_id {
+                app.selected_name = if p.name.is_empty() { p.ip.clone() } else { p.name.clone() }
+                app.selected_sub = "${if p.online { "Online" } else { "Offline" }} · ${p.ip} · Unencrypted LAN"
+                break true
+            }
+        } else {
+            false
+        }
+        if !found {
+            app.selected_name = peer_id.clone()
+            app.selected_sub = "Device chat · Unencrypted LAN"
+        }
+    }
+    update_chat_header(app)
+    render_peers(mut app)
+    let _ = render_messages(mut app, true)
+}
+
+priv fn refresh_selected_subtitle(mut app: GuiApp) needs { Gtk } {
+    if app.selected_peer == "all" {
+        return
+    }
+    for p in app.peers {
+        if p.id == app.selected_peer {
+            let nm = if p.name.is_empty() { p.ip.clone() } else { p.name.clone() }
+            let sub = "${if p.online { "Online" } else { "Offline" }} · ${p.ip} · Unencrypted LAN"
+            if nm != app.selected_name || sub != app.selected_sub {
+                app.selected_name = nm
+                app.selected_sub = sub
+                update_chat_header(app)
+            }
+            return
+        }
+    }
+}
+
+priv fn build_msgs_sig(peer_id: str, msgs: Vec<MsgItem>) -> str {
+    let s = "$peer_id|"
+    for m in msgs {
+        s.push("${m.seq}:${if m.acked { "1" } else { "0" }},")
+    }
+    s
+}
+
+priv fn poll_daemon(mut app: GuiApp) needs { std.sys.Clock, std.sys.Net, Gtk, GObj, GLib, Pixbuf, Gst } {
+    let st = fetch_status(app.http_port)
+    let sub_label = if !st.online {
+        "Reconnecting..."
+    } else if st.online_peers == 1 {
+        "1 device online"
+    } else {
+        "${st.online_peers} devices online"
+    }
+    provide { std.mem.Arena } {
+        let cs = cstr_of(sub_label)
+        Gtk.header_bar_set_subtitle(app.header, cs)
+        Gtk.menu_item_set_label(app.tray_status, cs)
+    }
+
+    if !st.online {
+        return
+    }
+
+    app.peers = fetch_peers(app.http_port)
+    app.messages = fetch_messages(app.http_port)
+    app.call = fetch_call(app.http_port)
+    app.voice = fetch_voice(app.http_port)
+
+    poll_media_eos(mut app)
+    let msig = build_msgs_sig(app.selected_peer, app.messages)
+    let psig = "${app.peer_filter}|${app.selected_peer}|${app.messages.len()}|"
+    for p in app.peers {
+        psig.push("${p.id}:${if p.online { "1" } else { "0" }}:${p.name};")
+    }
+    if psig != app.last_peers_sig {
+        app.last_peers_sig = psig
+        render_peers(mut app)
+        refresh_selected_subtitle(mut app)
+    }
+
+    if msig != app.last_msgs_sig || (app.msgs_dirty && !any_media_playing(app)) {
+        if render_messages(mut app, false) {
+            app.last_msgs_sig = msig
+        }
+    }
+
+    update_call_banner(app)
+    update_mic_button(app)
+}
+
+priv fn copy_to_clipboard(mut app: GuiApp, text: str, notice: str) needs { std.sys.Clock, Gtk } {
+    provide { std.mem.Arena } {
+        Gtk.clipboard_set_text(app.clipboard, cstr_of(text), text.len().to_i32())
+    }
+    show_toast(mut app, notice, false)
+}
+
+priv fn paste_from_clipboard(mut app: GuiApp) needs { std.sys.Clock, std.sys.Fs, Gtk, GObj, Pixbuf } {
+    if Gtk.clipboard_wait_is_image_available(app.clipboard) != 0 {
+        if Gtk.clipboard_wait_for_image(app.clipboard) is .Some(pb) {
+            let pdir = std.path.join(app.data_dir, "clipboard")
+            let _ = try std.sys.Fs.make_dir_all(pdir)
+            let ts = std.sys.Clock.now()
+            let png_path = std.path.join(pdir, "paste-$ts.png")
+            let saved = provide { std.mem.Arena } {
+                Pixbuf.savev(pb, cstr_of(png_path), c"png", .None, .None, .None)
+            }
+            GObj.unref(pb)
+            if saved != 0 {
+                app.pending_attach_path = png_path.clone()
+                if Gtk.bin_get_child(app.attach_thumb_box) is .Some(old_t) {
+                    Gtk.widget_destroy(old_t)
+                }
+                let thumb_opt = provide { std.mem.Arena } {
+                    Pixbuf.from_file_at_scale(cstr_of(png_path), 44, 44, 1, .None)
+                }
+                if thumb_opt is .Some(tpb) {
+                    let ti = Gtk.image_new_from_pixbuf(tpb)
+                    GObj.unref(tpb)
+                    Gtk.container_add(app.attach_thumb_box, ti)
+                }
+                provide { std.mem.Arena } {
+                    Gtk.label_set_text(app.attach_label, cstr_of("Clipboard image ready"))
+                }
+                Gtk.widget_show_all(app.attach_bar)
+                return
+            }
+        }
+    }
+    if Gtk.clipboard_wait_for_text(app.clipboard) is .Some(txt_c) {
+        let txt = (try txt_c.to_str()).ok() ?? ""
+        if !txt.is_empty() {
+            let pos = Gtk.editable_get_position(app.msg_entry)
+            provide { std.mem.Arena } {
+                Gtk.editable_insert_text(app.msg_entry, cstr_of(txt), txt.len().to_i32(), mut pos)
+            }
+            show_toast(mut app, "Pasted text", false)
+            return
+        }
+    }
+    show_toast(mut app, "Clipboard is empty", false)
+}
+
+priv fn send_file_checked(mut app: GuiApp, path: str) needs { std.sys.Clock, std.sys.Net, Gtk } {
+    let body = "{\"to\":\"${json_escape(app.selected_peer)}\",\"path\":\"${json_escape(path)}\"}"
+    match http_req(app.http_port, "POST", "/api/send-file", body) {
+        .Some(resp) => {
+            if resp.contains("\"error\"") {
+                show_toast(mut app, "Could not send file", true)
+            } else {
+                app.last_msgs_sig = ""
+                app.force_scroll = true
+                show_toast(mut app, "File sent", false)
+            }
+        },
+        .None => {
+            show_toast(mut app, "Daemon offline", true)
+        },
+    }
+}
+
+priv fn pick_and_send_file(mut app: GuiApp) needs { std.sys.Clock, std.sys.Net, Gtk } {
+    let dlg = Gtk.file_chooser_native_new(
+        c"Send image, video, audio, or file",
+        app.window,
+        GTK_FILE_CHOOSER_ACTION_OPEN,
+        c"Send",
+        c"Cancel",
+    )
+    let resp = Gtk.native_dialog_run(dlg)
+    if resp == GTK_RESPONSE_ACCEPT || resp == GTK_RESPONSE_OK {
+        let chosen_c = Gtk.file_chooser_get_filename(dlg)
+        let chosen = (try chosen_c.to_str()).ok() ?? ""
+        if !chosen.is_empty() {
+            send_file_checked(mut app, chosen)
+        }
+    }
+    Gtk.native_dialog_destroy(dlg)
+}
+
+priv fn toggle_media(mut app: GuiApp, key: str) needs { Gtk, Gst } {
+    for i in 0u64..app.media.len() {
+        if app.media[i].action_key == key {
+            let now_play = !app.media[i].playing
+            app.media[i].playing = now_play
+            let st = if now_play { GST_STATE_PLAYING } else { GST_STATE_PAUSED }
+            let _ = Gst.element_set_state(app.media[i].playbin, st)
+            set_button_icon(
+                app.media[i].btn,
+                if now_play { c"media-playback-pause-symbolic" } else { c"media-playback-start-symbolic" },
+            )
+            return
+        }
+    }
+}
+
+priv fn handle_action(mut app: GuiApp, action: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, Gtk, GObj, GLib, Pixbuf, Gst } {
+    if action == "win_close" || action == "win_hide" {
+        Gtk.widget_hide(app.window)
+    } else if action == "show" {
+        Gtk.widget_show_all(app.window)
+        Gtk.widget_hide(app.toast_lbl)
+        if app.pending_attach_path.is_empty() {
+            Gtk.widget_hide(app.attach_bar)
+        }
+        update_call_banner(app)
+        update_chat_header(app)
+        Gtk.window_present(app.window)
+    } else if action == "quit" {
+        let cw = Gtk.widget_get_allocated_width(app.paned)
+        let ch = Gtk.widget_get_allocated_height(app.paned)
+        let (sw, sh) = clamp_window_size(cw, ch, app.scr_w, app.scr_h)
+        save_window_size(app.data_dir, sw, sh)
+        stop_all_media(mut app)
+        app.quitting = true
+    } else if action == "open_files" {
+        let _ = http_req(app.http_port, "POST", "/api/open-file", "{\"name\":\"\"}")
+    } else if action == "send" {
+        let txt_c = Gtk.entry_get_text(app.msg_entry)
+        let txt = ((try txt_c.to_str()).ok() ?? "").trim()
+        if !txt.is_empty() {
+            let body = "{\"to\":\"${json_escape(app.selected_peer)}\",\"text\":\"${json_escape(txt)}\"}"
+            match http_req(app.http_port, "POST", "/api/send", body) {
+                .Some(resp) => {
+                    if resp.contains("\"error\"") {
+                        show_toast(mut app, "Send failed", true)
+                    } else {
+                        Gtk.entry_set_text(app.msg_entry, c"")
+                        app.last_msgs_sig = ""
+                        app.force_scroll = true
+                    }
+                },
+                .None => {
+                    show_toast(mut app, "Send failed. Daemon offline.", true)
+                },
+            }
+        }
+    } else if action == "attach_send" {
+        if !app.pending_attach_path.is_empty() {
+            let p = app.pending_attach_path.clone()
+            app.pending_attach_path = ""
+            Gtk.widget_hide(app.attach_bar)
+            send_file_checked(mut app, p)
+        }
+    } else if action == "attach_cancel" {
+        app.pending_attach_path = ""
+        Gtk.widget_hide(app.attach_bar)
+    } else if action == "add_peer" {
+        let ip_c = Gtk.entry_get_text(app.ip_entry)
+        let ip = ((try ip_c.to_str()).ok() ?? "").trim()
+        if !ip.is_empty() {
+            let body = "{\"host\":\"${json_escape(ip)}\",\"port\":45889}"
+            match http_req(app.http_port, "POST", "/api/peer", body) {
+                .Some(_) => {
+                    Gtk.entry_set_text(app.ip_entry, c"")
+                    app.last_peers_sig = ""
+                    show_toast(mut app, "Added $ip", false)
+                },
+                .None => {
+                    show_toast(mut app, "Daemon offline", true)
+                },
+            }
+        }
+    } else if action == "file_pick" {
+        pick_and_send_file(mut app)
+    } else if action == "paste_clip" {
+        paste_from_clipboard(mut app)
+    } else if action == "mic_toggle" {
+        if app.voice.recording {
+            match http_req(app.http_port, "POST", "/api/voice/stop", "{\"cancel\":false}") {
+                .Some(resp) => {
+                    if resp.contains("\"error\"") {
+                        show_toast(mut app, "Could not send voice note", true)
+                    } else {
+                        app.voice.recording = false
+                        app.last_msgs_sig = ""
+                        app.force_scroll = true
+                        show_toast(mut app, "Voice note sent", false)
+                    }
+                },
+                .None => {
+                    show_toast(mut app, "Daemon offline", true)
+                },
+            }
+        } else {
+            match http_req(app.http_port, "POST", "/api/voice/start", "{\"to\":\"${json_escape(app.selected_peer)}\"}") {
+                .Some(_) => { app.voice.recording = true },
+                .None => { show_toast(mut app, "Daemon offline", true) },
+            }
+        }
+        update_mic_button(app)
+    } else if action == "call_start" {
+        if app.selected_peer != "all" {
+            match http_req(app.http_port, "POST", "/api/call/start", "{\"to\":\"${json_escape(app.selected_peer)}\"}") {
+                .Some(resp) => {
+                    if resp.contains("\"error\"") {
+                        show_toast(mut app, "Could not start call", true)
+                    }
+                },
+                .None => { show_toast(mut app, "Daemon offline", true) },
+            }
+        }
+    } else if action == "call_accept" {
+        if http_req(app.http_port, "POST", "/api/call/accept", "{}") is .None {
+            show_toast(mut app, "Daemon offline", true)
+        }
+    } else if action == "call_reject" {
+        if http_req(app.http_port, "POST", "/api/call/reject", "{}") is .None {
+            show_toast(mut app, "Daemon offline", true)
+        }
+    } else if action == "call_end" {
+        if http_req(app.http_port, "POST", "/api/call/end", "{}") is .None {
+            show_toast(mut app, "Daemon offline", true)
+        }
+    } else if action.starts_with("filter:") {
+        let fv: view str = action[7..action.len()]
+        app.peer_filter = fv.to_owned()
+        app.last_peers_sig = ""
+        render_peers(mut app)
+    } else if action.starts_with("peer:") {
+        let pv: view str = action[5..action.len()]
+        select_peer(mut app, pv.to_owned())
+    } else if action.starts_with("open:") {
+        let nv: view str = action[5..action.len()]
+        let body = "{\"name\":\"${json_escape(nv.to_owned())}\"}"
+        let _ = http_req(app.http_port, "POST", "/api/open-file", body)
+    } else if action.starts_with("copypath:") {
+        let nv: view str = action[9..action.len()]
+        let fpath = std.path.join(std.path.join(app.data_dir, "files"), nv.to_owned())
+        copy_to_clipboard(mut app, fpath, "Copied file path")
+    } else if action.starts_with("copymsg:") {
+        let iv: view str = action[8..action.len()]
+        if (try std.num.parse_u64(iv.to_owned())).ok() is .Some(idx) {
+            if idx < app.messages.len() {
+                copy_to_clipboard(mut app, app.messages[idx].text, "Copied")
+            }
+        }
+    } else if action.starts_with("media:") {
+        let kv: view str = action[6..action.len()]
+        toggle_media(mut app, kv.to_owned())
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio } {
+    let args = std.os.args()
+    let start_hidden = false
+    for a in args {
+        if a == "--start-hidden" {
+            start_hidden = true
+        } else if a == "-V" || a == "--version" {
+            let _ = try std.sys.Stdio.write_out("lanmsg-gui 0.3.0 (Blood + GTK3 Dark)\n")
+            return 0
+        }
+    }
+
+    let port_raw = std.sys.Env.var("LANMSG_HTTP_PORT") ?? "45890"
+    let http_port: u16 = (try std.num.parse_u16(port_raw)).ok() ?? 45890
+    let data_dir = default_data_dir()
+    let ico = icon_path()
+    let send_ico = send_icon_path()
+    let tz_offset_secs = local_tz_offset_secs()
+    ensure_daemon(http_port)
+
+    provide { Gtk, GObj, GLib, Pixbuf, AppInd, Gst, std.Unsafe } {
+        Gtk.init(.None, .None)
+        Gst.init(.None, .None)
+        apply_css()
+
+        let scr = Gtk.screen_get_default()
+        let scr_w = if ptr_nonzero(scr) { Gtk.screen_get_width(scr) } else { 1366 }
+        let scr_h = if ptr_nonzero(scr) { Gtk.screen_get_height(scr) } else { 768 }
+
+        let evq = GLib.async_queue_new()
+        let gmod = GLib.module_open(.None, 0)
+        let fn_push_raw: u64 = 0
+        let _ = GLib.module_symbol(gmod, c"g_async_queue_push", mut fn_push_raw)
+        let fn_push = std.ffi.MutPtr.from_raw<u8>(fn_push_raw)
+        let fn_hide_raw: u64 = 0
+        let _ = GLib.module_symbol(gmod, c"gtk_widget_hide_on_delete", mut fn_hide_raw)
+        let fn_hide = std.ffi.MutPtr.from_raw<u8>(fn_hide_raw)
+
+        let clip_atom = Gtk.atom_intern(c"CLIPBOARD", 0)
+        let clipboard = Gtk.clipboard_get(clip_atom)
+
+        let (raw_w, raw_h) = load_window_size(data_dir)
+        let (init_w, init_h) = clamp_window_size(raw_w, raw_h, scr_w, scr_h)
+
+        let window = Gtk.window_new(GTK_WINDOW_TOPLEVEL)
+        Gtk.window_set_default_size(window, init_w, init_h)
+        Gtk.window_set_position(window, GTK_WIN_POS_CENTER)
+        Gtk.window_set_title(window, c"lanmsg")
+        Gtk.widget_set_size_request(window, 680, 460)
+        Gtk.window_set_default_icon_name(c"lanmsg")
+        provide { std.mem.Arena } {
+            let _ = Gtk.window_set_icon_from_file(window, cstr_of(ico), .None)
+        }
+        let _ = GObj.connect_raw(window, c"delete-event", fn_hide, .None, 0, 0)
+
+        let accel = Gtk.accel_group_new()
+        Gtk.window_add_accel_group(window, accel)
+
+        // Slim single-purpose HeaderBar with folder & hide-to-tray (Esc) icon buttons.
+        let header = Gtk.header_bar_new()
+        Gtk.header_bar_set_show_close_button(header, 1)
+        Gtk.header_bar_set_title(header, c"lanmsg")
+        Gtk.header_bar_set_subtitle(header, c"Connecting...")
+        let btn_hide = make_icon_button(c"pan-down-symbolic", c"Hide to tray (Esc)", c"hdr-icon", "win_hide", evq, fn_push)
+        Gtk.widget_add_accelerator(btn_hide, c"clicked", accel, KEY_ESCAPE, 0, 0)
+        let btn_files = make_icon_button(c"folder-open-symbolic", c"Open received files (Ctrl+O)", c"hdr-icon", "open_files", evq, fn_push)
+        Gtk.widget_add_accelerator(btn_files, c"clicked", accel, KEY_O, GDK_CONTROL_MASK, 0)
+        Gtk.header_bar_pack_end(header, btn_files)
+        Gtk.header_bar_pack_end(header, btn_hide)
+        Gtk.window_set_titlebar(window, header)
+
+        // Main horizontal split pane with narrow 250 px left sidebar.
+        let paned = Gtk.paned_new(GTK_ORIENTATION_HORIZONTAL)
+        Gtk.paned_set_position(paned, 250)
+
+        let sidebar = Gtk.box_new(GTK_ORIENTATION_VERTICAL, 8)
+        add_class(sidebar, c"sidebar")
+        Gtk.widget_set_size_request(sidebar, 220, -1)
+
+        let chips = Gtk.box_new(GTK_ORIENTATION_HORIZONTAL, 6)
+        let chip_all = make_button("All", c"chip-active", "filter:all", evq, fn_push)
+        let chip_online = make_button("Online", c"chip", "filter:online", evq, fn_push)
+        let chip_room = make_button("Room", c"chip", "filter:room", evq, fn_push)
+        Gtk.box_pack_start(chips, chip_all, 0, 0, 0)
+        Gtk.box_pack_start(chips, chip_online, 0, 0, 0)
+        Gtk.box_pack_start(chips, chip_room, 0, 0, 0)
+        Gtk.box_pack_start(sidebar, chips, 0, 1, 0)
+
+        let peer_scroll = Gtk.scrolled_window_new(.None, .None)
+        Gtk.scrolled_window_set_policy(peer_scroll, GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC)
+        let peers_box = Gtk.box_new(GTK_ORIENTATION_VERTICAL, 3)
+        add_class(peers_box, c"sidebar-scroll")
+        Gtk.container_add(peer_scroll, peers_box)
+        Gtk.box_pack_start(sidebar, peer_scroll, 1, 1, 0)
+
+        let add_box = Gtk.box_new(GTK_ORIENTATION_HORIZONTAL, 6)
+        add_class(add_box, c"sidebar-footer")
+        let ip_entry = Gtk.entry_new()
+        Gtk.entry_set_placeholder_text(ip_entry, c"Device IP")
+        connect_activate(ip_entry, "add_peer", evq, fn_push)
+        let btn_add = make_button("Add", c"subtle-btn", "add_peer", evq, fn_push)
+        Gtk.widget_set_tooltip_text(btn_add, c"Add device by IP address")
+        Gtk.box_pack_start(add_box, ip_entry, 1, 1, 0)
+        Gtk.box_pack_start(add_box, btn_add, 0, 0, 0)
+        Gtk.box_pack_start(sidebar, add_box, 0, 1, 0)
+        Gtk.paned_pack1(paned, sidebar, 0, 0)
+
+        // Right chat pane (flush CSS padding, zero border_width seams).
+        let chat_col = Gtk.box_new(GTK_ORIENTATION_VERTICAL, 0)
+
+        let chat_hdr = Gtk.box_new(GTK_ORIENTATION_HORIZONTAL, 10)
+        add_class(chat_hdr, c"chat-header")
+        let chat_avatar = make_avatar("Wi-Fi Room", c"avatar-room", 36)
+        Gtk.box_pack_start(chat_hdr, chat_avatar, 0, 0, 0)
+        let hdr_text = Gtk.box_new(GTK_ORIENTATION_VERTICAL, 1)
+        let chat_title = make_label("Wi-Fi Room", c"chat-title", 0.0)
+        let chat_subtitle = make_label("Everyone on Wi-Fi · Unencrypted LAN", c"chat-subtitle", 0.0)
+        Gtk.box_pack_start(hdr_text, chat_title, 0, 0, 0)
+        Gtk.box_pack_start(hdr_text, chat_subtitle, 0, 0, 0)
+        Gtk.box_pack_start(chat_hdr, hdr_text, 1, 1, 0)
+        let toast_lbl = make_label("", c"toast", 0.5)
+        Gtk.box_pack_end(chat_hdr, toast_lbl, 0, 0, 0)
+        let call_btn = make_icon_button(c"call-start-symbolic", c"Start voice call", c"call-circle", "call_start", evq, fn_push)
+        Gtk.box_pack_end(chat_hdr, call_btn, 0, 0, 0)
+        Gtk.box_pack_start(chat_col, chat_hdr, 0, 1, 0)
+
+        // Call banner (flush).
+        let call_banner = Gtk.box_new(GTK_ORIENTATION_HORIZONTAL, 8)
+        add_class(call_banner, c"call-banner")
+        let call_label = make_label("", c"call-label", 0.0)
+        Gtk.box_pack_start(call_banner, call_label, 1, 1, 0)
+        let call_accept_btn = make_button("Answer", c"accept", "call_accept", evq, fn_push)
+        let call_reject_btn = make_button("Decline", c"danger", "call_reject", evq, fn_push)
+        let call_end_btn = make_button("Hang up", c"danger", "call_end", evq, fn_push)
+        Gtk.box_pack_end(call_banner, call_end_btn, 0, 0, 0)
+        Gtk.box_pack_end(call_banner, call_reject_btn, 0, 0, 0)
+        Gtk.box_pack_end(call_banner, call_accept_btn, 0, 0, 0)
+        Gtk.box_pack_start(chat_col, call_banner, 0, 1, 0)
+
+        // Messages scroller.
+        let msg_scroll = Gtk.scrolled_window_new(.None, .None)
+        add_class(msg_scroll, c"msg-scroll")
+        Gtk.scrolled_window_set_policy(msg_scroll, GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC)
+        let msg_box = Gtk.box_new(GTK_ORIENTATION_VERTICAL, 2)
+        add_class(msg_box, c"msg-list")
+        Gtk.container_add(msg_scroll, msg_box)
+        Gtk.box_pack_start(chat_col, msg_scroll, 1, 1, 0)
+
+        // Pending pasted clipboard image confirmation bar with live thumbnail.
+        let attach_bar = Gtk.box_new(GTK_ORIENTATION_HORIZONTAL, 8)
+        add_class(attach_bar, c"attach-bar")
+        let attach_thumb_box = Gtk.box_new(GTK_ORIENTATION_HORIZONTAL, 0)
+        Gtk.box_pack_start(attach_bar, attach_thumb_box, 0, 0, 0)
+        let attach_label = make_label("", c"attach-label", 0.0)
+        let btn_attach_send = make_button("Send image", c"attach-send", "attach_send", evq, fn_push)
+        let btn_attach_cancel = make_button("Cancel", c"subtle-btn", "attach_cancel", evq, fn_push)
+        Gtk.box_pack_start(attach_bar, attach_label, 1, 1, 0)
+        Gtk.box_pack_end(attach_bar, btn_attach_cancel, 0, 0, 0)
+        Gtk.box_pack_end(attach_bar, btn_attach_send, 0, 0, 0)
+        Gtk.box_pack_start(chat_col, attach_bar, 0, 1, 0)
+
+        // Icon-driven pill composer.
+        let composer_wrap = Gtk.box_new(GTK_ORIENTATION_HORIZONTAL, 8)
+        add_class(composer_wrap, c"composer-wrap")
+        let pill = Gtk.box_new(GTK_ORIENTATION_HORIZONTAL, 4)
+        add_class(pill, c"composer-pill")
+        let btn_attach = make_icon_button(c"list-add-symbolic", c"Attach image, video, audio, or file", c"icon-btn", "file_pick", evq, fn_push)
+        let mic_btn = make_icon_button(c"audio-input-microphone-symbolic", c"Record voice note", c"icon-btn", "mic_toggle", evq, fn_push)
+        let msg_entry = Gtk.entry_new()
+        add_class(msg_entry, c"composer-entry")
+        Gtk.entry_set_placeholder_text(msg_entry, c"Write a message...")
+        connect_activate(msg_entry, "send", evq, fn_push)
+        Gtk.box_pack_start(pill, btn_attach, 0, 0, 0)
+        Gtk.box_pack_start(pill, msg_entry, 1, 1, 0)
+        Gtk.box_pack_start(pill, mic_btn, 0, 0, 0)
+        let btn_send = Gtk.button_new()
+        add_class(btn_send, c"send-btn")
+        Gtk.widget_set_tooltip_text(btn_send, c"Send message")
+        let spb_opt = provide { std.mem.Arena } {
+            Pixbuf.from_file_at_scale(cstr_of(send_ico), 20, 20, 1, .None)
+        }
+        if spb_opt is .Some(spb) {
+            let simg = Gtk.image_new_from_pixbuf(spb)
+            GObj.unref(spb)
+            Gtk.button_set_image(btn_send, simg)
+            Gtk.button_set_always_show_image(btn_send, 1)
+        } else {
+            set_button_icon(btn_send, c"go-next-symbolic")
+        }
+        connect_click(btn_send, "send", evq, fn_push)
+        Gtk.box_pack_start(composer_wrap, pill, 1, 1, 0)
+        Gtk.box_pack_start(composer_wrap, btn_send, 0, 0, 0)
+        Gtk.box_pack_start(chat_col, composer_wrap, 0, 1, 0)
+
+        Gtk.paned_pack2(paned, chat_col, 1, 0)
+        Gtk.container_add(window, paned)
+
+        // System tray icon (AyatanaAppIndicator3).
+        let ind = provide { std.mem.Arena } {
+            AppInd.new(c"lanmsg", cstr_of(ico), IND_CAT_COMMUNICATIONS)
+        }
+        AppInd.set_status(ind, IND_STATUS_ACTIVE)
+        AppInd.set_title(ind, c"lanmsg")
+        let menu = Gtk.menu_new()
+        let item_open = Gtk.menu_item_new_with_label(c"Open lanmsg")
+        connect_activate(item_open, "show", evq, fn_push)
+        Gtk.menu_shell_append(menu, item_open)
+        let tray_status = Gtk.menu_item_new_with_label(c"Starting...")
+        Gtk.widget_set_sensitive(tray_status, 0)
+        Gtk.menu_shell_append(menu, tray_status)
+        let item_files = Gtk.menu_item_new_with_label(c"Open received files")
+        connect_activate(item_files, "open_files", evq, fn_push)
+        Gtk.menu_shell_append(menu, item_files)
+        Gtk.menu_shell_append(menu, Gtk.separator_menu_item_new())
+        let item_quit = Gtk.menu_item_new_with_label(c"Quit window")
+        connect_activate(item_quit, "quit", evq, fn_push)
+        Gtk.widget_add_accelerator(item_quit, c"activate", accel, KEY_Q, GDK_CONTROL_MASK, 0)
+        Gtk.menu_shell_append(menu, item_quit)
+        Gtk.widget_show_all(menu)
+        AppInd.set_menu(ind, menu)
+        AppInd.set_secondary_activate_target(ind, item_open)
+
+        let app = GuiApp {
+            http_port: http_port,
+            data_dir: data_dir,
+            evq: evq,
+            fn_push: fn_push,
+            clipboard: clipboard,
+            window: window,
+            paned: paned,
+            header: header,
+            tray_status: tray_status,
+            peer_scroll: peer_scroll,
+            peers_box: peers_box,
+            chip_all: chip_all,
+            chip_online: chip_online,
+            chip_room: chip_room,
+            ip_entry: ip_entry,
+            chat_avatar: chat_avatar,
+            chat_title: chat_title,
+            chat_subtitle: chat_subtitle,
+            call_btn: call_btn,
+            call_banner: call_banner,
+            call_label: call_label,
+            call_accept_btn: call_accept_btn,
+            call_reject_btn: call_reject_btn,
+            call_end_btn: call_end_btn,
+            attach_bar: attach_bar,
+            attach_thumb_box: attach_thumb_box,
+            attach_label: attach_label,
+            pending_attach_path: "",
+            msg_scroll: msg_scroll,
+            msg_box: msg_box,
+            msg_entry: msg_entry,
+            mic_btn: mic_btn,
+            toast_lbl: toast_lbl,
+            toast_until_ns: 0,
+            tz_offset_secs: tz_offset_secs,
+            peer_filter: "all",
+            selected_peer: "all",
+            selected_name: "Wi-Fi Room",
+            selected_sub: "Everyone on Wi-Fi · Unencrypted LAN",
+            peers: [],
+            messages: [],
+            call: CallInfo { phase: "idle", call_id: "", peer_id: "", peer_name: "", peer_ip: "", tx_packets: 0, rx_packets: 0 },
+            voice: VoiceInfo { recording: false, elapsed_ms: 0 },
+            media: [],
+            last_peers_sig: "",
+            last_msgs_sig: "",
+            msgs_dirty: false,
+            last_w: init_w,
+            last_h: init_h,
+            scr_w: scr_w,
+            scr_h: scr_h,
+            size_dirty_at_ns: 0,
+            scroll_pending: false,
+            force_scroll: true,
+            quitting: false,
+        }
+
+        if !start_hidden {
+            Gtk.widget_show_all(app.window)
+            Gtk.widget_hide(app.toast_lbl)
+            Gtk.widget_hide(app.call_banner)
+            Gtk.widget_hide(app.attach_bar)
+            Gtk.widget_hide(app.call_btn)
+        }
+
+        render_peers(mut app)
+        let _ = render_messages(mut app, true)
+        poll_daemon(mut app)
+
+        let last_poll: u64 = 0
+        while !app.quitting {
+            while Gtk.events_pending() != 0 {
+                let _ = Gtk.main_iteration_do(0)
+            }
+
+            loop {
+                let .Some(w) = GLib.async_queue_try_pop(app.evq) else {
+                    break
+                }
+                let name_c = Gtk.widget_get_name(w)
+                let action = (try name_c.to_str()).ok() ?? ""
+                if !action.is_empty() {
+                    handle_action(mut app, action)
+                }
+            }
+
+            if app.toast_until_ns > 0 && std.sys.Clock.now() >= app.toast_until_ns {
+                app.toast_until_ns = 0
+                Gtk.widget_hide(app.toast_lbl)
+            }
+
+            if app.scroll_pending {
+                let adj = Gtk.scrolled_window_get_vadjustment(app.msg_scroll)
+                if ptr_nonzero(adj) {
+                    let upper = Gtk.adjustment_get_upper(adj)
+                    let page = Gtk.adjustment_get_page_size(adj)
+                    if upper > page {
+                        Gtk.adjustment_set_value(adj, upper - page)
+                        app.scroll_pending = false
+                    }
+                }
+            }
+
+            // Debounce window-size saves using inner paned size (excludes CSD shadow margins).
+            if Gtk.widget_get_visible(app.window) != 0 {
+                let cw = Gtk.widget_get_allocated_width(app.paned)
+                let ch = Gtk.widget_get_allocated_height(app.paned)
+                if cw >= 680 && ch >= 420 && (cw != app.last_w || ch != app.last_h) {
+                    app.last_w = cw
+                    app.last_h = ch
+                    app.size_dirty_at_ns = std.sys.Clock.now() + 800_000_000
+                }
+            }
+            if app.size_dirty_at_ns > 0 && std.sys.Clock.now() >= app.size_dirty_at_ns {
+                app.size_dirty_at_ns = 0
+                let (cw, ch) = clamp_window_size(app.last_w, app.last_h, app.scr_w, app.scr_h)
+                save_window_size(app.data_dir, cw, ch)
+            }
+
+            let now = std.sys.Clock.now()
+            if last_poll == 0 || now - last_poll >= 900_000_000 {
+                last_poll = now
+                poll_daemon(mut app)
+            }
+
+            std.sys.Clock.sleep(std.time.millis(16))
+        }
+    }
+    0
+}

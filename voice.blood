@@ -1,0 +1,143 @@
+namespace lanmsg
+
+pub const VOICE_SAMPLE_RATE: u64 = 16000
+pub const VOICE_FRAME_BYTES: u64 = 640
+// "LVO1" (4 bytes) + seq u32 LE (4 bytes)
+pub const VOICE_HEADER_BYTES: u64 = 8
+
+pub fn encode_voice_packet(seq: u32, pcm: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(VOICE_HEADER_BYTES + pcm.len())
+    out.push_byte('L')
+    out.push_byte('V')
+    out.push_byte('O')
+    out.push_byte('1')
+    out.push_u32_le(seq)
+    out.push_bytes(pcm)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn decode_voice_pcm(pkt: [u8]) -> Option<(u32, Vec<u8>)> {
+    if pkt.len() < VOICE_HEADER_BYTES {
+        return .None
+    }
+    if pkt[0] != 'L' || pkt[1] != 'V' || pkt[2] != 'O' || pkt[3] != '1' {
+        return .None
+    }
+    let b0 = pkt[4].to_u32()
+    let b1 = pkt[5].to_u32() << 8
+    let b2 = pkt[6].to_u32() << 16
+    let b3 = pkt[7].to_u32() << 24
+    let seq = b0 | b1 | b2 | b3
+    let pcm: Vec<u8> = []
+    for i in VOICE_HEADER_BYTES..pkt.len() {
+        pcm.push(pkt[i])
+    }
+    .Some((seq, move pcm))
+}
+
+pub fn spawn_audio_capture() -> Option<std.sys.IoChild> needs { std.sys.Process } {
+    let opts = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Capture,
+        stderr: .Null,
+        own_group: true,
+        reset_sigpipe: true,
+    }
+    let c1 = std.sys.Command {
+        program: "parec",
+        args: ["--raw", "--format=s16le", "--rate=16000", "--channels=1", "--latency-msec=20"],
+        cwd: "",
+        stdout: .Capture,
+        stderr: .Null,
+        timeout_ns: 0,
+    }
+    let r1 = try std.sys.spawn_io(c1, opts)
+    match move r1 {
+        .Ok(child) => return .Some(move child),
+        .Err(_) => (),
+    }
+    let opts2 = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Capture,
+        stderr: .Null,
+        own_group: true,
+        reset_sigpipe: true,
+    }
+    let c2 = std.sys.Command {
+        program: "arecord",
+        args: ["-q", "-f", "S16_LE", "-r", "16000", "-c", "1", "-t", "raw"],
+        cwd: "",
+        stdout: .Capture,
+        stderr: .Null,
+        timeout_ns: 0,
+    }
+    let r2 = try std.sys.spawn_io(c2, opts2)
+    match move r2 {
+        .Ok(child) => .Some(move child),
+        .Err(_) => .None,
+    }
+}
+
+pub fn encode_wav_s16le(pcm: [u8], sample_rate: u32) -> Vec<u8> {
+    let data_len = pcm.len().to_u32()
+    let byte_rate = sample_rate * 2
+    let out = std.bytes.Bytes.with_capacity(44 + pcm.len())
+    out.push_str("RIFF")
+    out.push_u32_le(36 + data_len)
+    out.push_str("WAVE")
+    out.push_str("fmt ")
+    out.push_u32_le(16)
+    out.push_u16_le(1)
+    out.push_u16_le(1)
+    out.push_u32_le(sample_rate)
+    out.push_u32_le(byte_rate)
+    out.push_u16_le(2)
+    out.push_u16_le(16)
+    out.push_str("data")
+    out.push_u32_le(data_len)
+    out.push_bytes(pcm)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn spawn_audio_playback() -> Option<std.sys.IoChild> needs { std.sys.Process } {
+    let opts = std.sys.SpawnOptions {
+        stdin: .Pipe,
+        stdout: .Null,
+        stderr: .Null,
+        own_group: true,
+        reset_sigpipe: true,
+    }
+    let c1 = std.sys.Command {
+        program: "pacat",
+        args: ["--raw", "--format=s16le", "--rate=16000", "--channels=1", "--latency-msec=20"],
+        cwd: "",
+        stdout: .Null,
+        stderr: .Null,
+        timeout_ns: 0,
+    }
+    let r1 = try std.sys.spawn_io(c1, opts)
+    match move r1 {
+        .Ok(child) => return .Some(move child),
+        .Err(_) => (),
+    }
+    let opts2 = std.sys.SpawnOptions {
+        stdin: .Pipe,
+        stdout: .Null,
+        stderr: .Null,
+        own_group: true,
+        reset_sigpipe: true,
+    }
+    let c2 = std.sys.Command {
+        program: "aplay",
+        args: ["-q", "-f", "S16_LE", "-r", "16000", "-c", "1", "-t", "raw"],
+        cwd: "",
+        stdout: .Null,
+        stderr: .Null,
+        timeout_ns: 0,
+    }
+    let r2 = try std.sys.spawn_io(c2, opts2)
+    match move r2 {
+        .Ok(child) => .Some(move child),
+        .Err(_) => .None,
+    }
+}

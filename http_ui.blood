@@ -1,0 +1,526 @@
+namespace lanmsg
+
+pub struct HttpRequest {
+    pub method: str,
+    pub path: str,
+    pub query: str,
+    pub body: str,
+}
+
+pub fn parse_http_request(raw: str) -> HttpRequest fails { LanError } {
+    let header_end = (try raw.find("\r\n\r\n")).ok()
+    let sep_len: u64 = 4
+    let hdr_end_pos: u64 = match header_end {
+        .Some(p) => p,
+        .None => {
+            let alt = (try raw.find("\n\n")).ok()
+            sep_len = 2
+            let .Some(p2) = alt else { fail make_err("incomplete http request") }
+            p2
+        },
+    }
+    let hdr_v: view str = raw[0..hdr_end_pos]
+    let hdr = hdr_v.to_owned()
+    let body_v: view str = raw[(hdr_end_pos + sep_len)..raw.len()]
+    let body = body_v.to_owned()
+
+    let lines = hdr.split("\n")
+    if lines.is_empty() {
+        fail make_err("empty http request")
+    }
+    let req_line = lines[0].trim()
+    let parts = req_line.split(" ")
+    if parts.len() < 2 {
+        fail make_err("bad request line")
+    }
+    let method = parts[0].clone()
+    let target = parts[1].clone()
+    let q_pos = (try target.find("?")).ok()
+    let path: str = target.clone()
+    let query: str = ""
+    if q_pos is .Some(idx) {
+        let pv: view str = target[0..idx]
+        let qv: view str = target[(idx + 1)..target.len()]
+        path = pv.to_owned()
+        query = qv.to_owned()
+    }
+    HttpRequest {
+        method: move method,
+        path: move path,
+        query: move query,
+        body: move body,
+    }
+}
+
+pub fn query_param(query: str, key: str) -> Option<str> {
+    if query.is_empty() {
+        return .None
+    }
+    for pair in query.split("&") {
+        let eq = (try pair.find("=")).ok()
+        let .Some(pos) = eq else { continue }
+        let kv: view str = pair[0..pos]
+        if kv.to_owned() == key {
+            let vv: view str = pair[(pos + 1)..pair.len()]
+            return .Some(url_decode(vv.to_owned()))
+        }
+    }
+    .None
+}
+
+priv fn from_hex(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' {
+        return .Some(b - '0')
+    }
+    if b >= 'a' && b <= 'f' {
+        return .Some(10 + (b - 'a'))
+    }
+    if b >= 'A' && b <= 'F' {
+        return .Some(10 + (b - 'A'))
+    }
+    .None
+}
+
+pub fn url_decode(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        let b = s.byte(i)
+        if b == '+' {
+            out.push_byte(' ')
+            i += 1
+        } else if b == '%' && i + 2 < n {
+            if from_hex(s.byte(i + 1)) is .Some(hi) {
+                if from_hex(s.byte(i + 2)) is .Some(lo) {
+                    out.push_byte((hi << 4) | lo)
+                    i += 3
+                    continue
+                }
+            }
+            out.push_byte(b)
+            i += 1
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    out.to_str() ?? s.clone()
+}
+
+pub fn http_response(status: str, content_type: str, body: str) -> str {
+    let len = body.len()
+    "HTTP/1.1 $status\r\nContent-Type: $content_type\r\nContent-Length: $len\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n$body"
+}
+
+pub fn http_json(status: str, body: str) -> str {
+    http_response(status, "application/json; charset=utf-8", body)
+}
+
+pub fn web_ui_html() -> str {
+    """
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>lanmsg</title>
+<style>
+  :root {
+    --bg:#111318; --side:#171b22; --panel:#1b1f27; --hover:#252a35;
+    --line:#2b313e; --fg:#e2e5ec; --muted:#9aa3b2;
+    --acc:#3584e4; --acc2:#2d72c6; --me:#1b4473; --them:#242a36;
+    --ok:#2ec27e; --warn:#f6d32d; --danger:#e01b24;
+  }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--fg); font:14px/1.45 "Inter",system-ui,-apple-system,sans-serif; user-select:none; }
+  .app { height:100dvh; display:grid; grid-template-columns:280px 1fr; overflow:hidden; }
+  @media (max-width:720px) { .app { grid-template-columns:1fr; grid-template-rows:auto 1fr; } aside { max-height:170px; border-right:none; border-bottom:1px solid var(--line); } }
+
+  aside { background:var(--side); border-right:1px solid var(--line); display:flex; flex-direction:column; min-height:0; }
+  .side-top { padding:14px 14px 10px; display:flex; align-items:center; justify-content:space-between; border-bottom:1px solid var(--line); }
+  .brand { display:flex; align-items:center; gap:9px; font-weight:700; font-size:15px; letter-spacing:-.01em; }
+  .logo { width:24px; height:24px; border-radius:7px; background:#3584e4; display:grid; place-items:center; font-weight:800; font-size:12px; color:#fff; }
+  .me-sub { font-size:11px; color:var(--muted); padding:6px 14px 2px; display:flex; justify-content:space-between; align-items:center; }
+  .badge-plain { font-size:10px; color:var(--warn); background:rgba(244,183,64,.1); border:1px solid rgba(244,183,64,.3); border-radius:999px; padding:1px 7px; }
+  .peer-list { flex:1; overflow-y:auto; padding:6px 8px; display:flex; flex-direction:column; gap:2px; }
+  .peer { display:flex; align-items:center; gap:10px; padding:9px 10px; border-radius:10px; cursor:pointer; transition:background .12s; }
+  .peer:hover { background:var(--hover); }
+  .peer.active { background:#202b40; }
+  .avatar { width:38px; height:38px; border-radius:12px; background:#273248; display:grid; place-items:center; font-weight:700; font-size:15px; position:relative; flex-shrink:0; color:#d7e3ff; }
+  .avatar.room { background:#2b3a52; color:#dce8fb; }
+  .dot { position:absolute; right:-1px; bottom:-1px; width:10px; height:10px; border-radius:50%; background:var(--ok); border:2px solid var(--side); }
+  .dot.off { background:#5c6678; }
+  .pinfo { flex:1; min-width:0; }
+  .pname { font-weight:600; font-size:13.5px; display:flex; justify-content:space-between; align-items:center; gap:6px; }
+  .ptime { font-size:10.5px; color:var(--muted); font-weight:400; }
+  .plast { font-size:12px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .unread { background:var(--acc); color:#fff; font-size:10.5px; font-weight:700; min-width:18px; height:18px; border-radius:999px; display:grid; place-items:center; padding:0 5px; }
+
+  .add-box { padding:10px; border-top:1px solid var(--line); display:flex; flex-direction:column; gap:6px; }
+  .add-row { display:flex; gap:5px; }
+  .add-row input { flex:1; min-width:0; background:#0b0e13; color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:6px 8px; font:inherit; font-size:12px; }
+  .btn-ghost { background:var(--hover); color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:6px 10px; font:inherit; font-size:12px; cursor:pointer; font-weight:600; }
+  .btn-ghost:hover { background:#2a3346; }
+
+  main { display:flex; flex-direction:column; min-height:0; background:var(--bg); }
+  .chat-head { height:58px; padding:0 16px; background:var(--panel); border-bottom:1px solid var(--line); display:flex; align-items:center; justify-content:space-between; gap:10px; }
+  .head-left { display:flex; align-items:center; gap:10px; min-width:0; }
+  .head-title { font-weight:700; font-size:14.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .head-sub { font-size:11.5px; color:var(--muted); }
+  .head-actions { display:flex; align-items:center; gap:8px; }
+  .icon-btn { background:var(--hover); color:var(--fg); border:1px solid var(--line); border-radius:9px; height:34px; padding:0 11px; display:inline-flex; align-items:center; gap:6px; cursor:pointer; font:inherit; font-size:12.5px; font-weight:600; }
+  .icon-btn:hover { background:#293347; }
+  .icon-btn.call { background:#1d6f45; border-color:#268a57; }
+  .icon-btn.call:hover { background:#238553; }
+  .icon-btn.danger { background:#9e2f2f; border-color:#b83939; }
+
+  .call-banner { padding:9px 16px; background:#1c2d48; border-bottom:1px solid #2b456d; display:none; align-items:center; justify-content:space-between; gap:10px; font-size:13px; }
+  .call-banner.show { display:flex; }
+
+  #msgs { flex:1; overflow-y:auto; padding:18px 20px; display:flex; flex-direction:column; gap:10px; user-select:text; }
+  .empty { margin:auto; text-align:center; color:var(--muted); font-size:13.5px; }
+  .msg { max-width:72%; display:flex; flex-direction:column; align-items:flex-start; }
+  .msg.me { align-self:flex-end; align-items:flex-end; }
+  .bubble { background:var(--them); border:1px solid rgba(255,255,255,.04); padding:8px 12px; border-radius:14px 14px 14px 4px; word-break:break-word; white-space:pre-wrap; font-size:13.8px; }
+  .msg.me .bubble { background:var(--me); border-color:rgba(76,141,255,.25); border-radius:14px 14px 4px 14px; }
+  .bubble.media { padding:6px; }
+  .bubble img { max-width:300px; max-height:280px; border-radius:10px; display:block; cursor:pointer; }
+  .bubble video { max-width:320px; max-height:260px; border-radius:10px; display:block; background:#000; }
+  .bubble audio { width:240px; height:36px; display:block; }
+  .file-card { display:flex; align-items:center; gap:10px; min-width:210px; padding:4px 6px; }
+  .file-ico { width:36px; height:36px; border-radius:9px; background:rgba(76,141,255,.16); display:grid; place-items:center; font-size:16px; flex-shrink:0; }
+  .file-meta { flex:1; min-width:0; }
+  .file-name { font-weight:600; font-size:12.8px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .file-sz { font-size:11px; color:var(--muted); }
+  .file-act { display:flex; gap:4px; margin-top:4px; }
+  .file-act a, .file-act button { background:rgba(255,255,255,.08); color:var(--fg); border:none; border-radius:6px; padding:3px 8px; font-size:11px; text-decoration:none; cursor:pointer; }
+  .file-act a:hover, .file-act button:hover { background:rgba(255,255,255,.16); }
+  .meta { font-size:10.8px; color:var(--muted); margin-top:3px; padding:0 3px; }
+
+  .composer { padding:10px 14px; background:var(--panel); border-top:1px solid var(--line); display:flex; align-items:center; gap:8px; }
+  .composer input[type=text] { flex:1; min-width:0; background:#0c0f15; color:var(--fg); border:1px solid var(--line); border-radius:11px; padding:10px 13px; font:inherit; outline:none; }
+  .composer input[type=text]:focus { border-color:var(--acc); }
+  .btn-send { background:var(--acc); color:#fff; border:none; border-radius:10px; height:38px; padding:0 16px; font:inherit; font-weight:600; cursor:pointer; }
+  .btn-send:hover { background:var(--acc2); }
+  .rec-bar { flex:1; display:none; align-items:center; justify-content:space-between; background:rgba(224,82,82,.14); border:1px solid rgba(224,82,82,.4); border-radius:11px; padding:7px 12px; font-size:13px; }
+  .rec-bar.show { display:flex; }
+  .rec-dot { width:8px; height:8px; border-radius:50%; background:var(--danger); display:inline-block; margin-right:8px; animation:pulse 1s infinite; }
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.3} }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside>
+    <div class="side-top">
+      <div class="brand"><div class="logo">L</div>lanmsg</div>
+      <button class="btn-ghost" onclick="openFolder()" title="Open received files folder">Files</button>
+    </div>
+    <div class="me-sub">
+      <span id="me-label">Starting...</span>
+      <span style="font-size:10.5px;color:var(--warn)">Unencrypted LAN</span>
+    </div>
+    <div class="peer-list" id="peers"></div>
+    <div class="add-box">
+      <div class="add-row">
+        <input id="phost" type="text" placeholder="Add device IP (e.g. 192.168.1.25)">
+        <input id="pport" type="number" value="45889" style="max-width:64px">
+      </div>
+      <button class="btn-ghost" onclick="addPeer()">+ Add device</button>
+    </div>
+  </aside>
+
+  <main>
+    <div class="chat-head">
+      <div class="head-left">
+        <div class="avatar room" id="head-av">W</div>
+        <div>
+          <div class="head-title" id="head-title">Wi-Fi Room</div>
+          <div class="head-sub" id="head-sub">Everyone on this Wi-Fi</div>
+        </div>
+      </div>
+      <div class="head-actions" id="head-actions"></div>
+    </div>
+
+    <div class="call-banner" id="call-banner">
+      <span id="call-txt"></span>
+      <span id="call-btns" style="display:flex;gap:6px;"></span>
+    </div>
+
+    <div id="msgs"></div>
+
+    <div class="composer">
+      <button class="icon-btn" onclick="pickFile()" aria-label="Attach image, video, or file" title="Attach image, video, or file">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+      </button>
+      <button class="icon-btn" id="mic-btn" onclick="toggleVoice()" aria-label="Record voice message" title="Record voice message">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+      </button>
+      <div class="rec-bar" id="rec-bar">
+        <span><span class="rec-dot"></span>Recording voice note... <b id="rec-time">0:00</b></span>
+        <span style="display:flex;gap:6px;">
+          <button class="btn-ghost" onclick="stopVoice(true)">Cancel</button>
+          <button class="btn-send" style="height:28px;padding:0 12px" onclick="stopVoice(false)">Send</button>
+        </span>
+      </div>
+      <input id="text" type="text" placeholder="Type a message..." autocomplete="off" onkeydown="if(event.key==='Enter')sendMsg()">
+      <button class="btn-send" id="send-btn" onclick="sendMsg()">Send</button>
+    </div>
+  </main>
+</div>
+
+<script>
+let target = "";
+let peers = [];
+let msgs = [];
+let lastRead = {};
+let recording = false;
+let lastRenderKey = "";
+
+function esc(s) {
+  return String(s || "").replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function fmtSize(b) {
+  if (b < 1024) return b + " B";
+  if (b < 1048576) return (b / 1024).toFixed(1) + " KB";
+  return (b / 1048576).toFixed(2) + " MB";
+}
+function fmtTime(ms) {
+  return new Date(ms).toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"});
+}
+function threadMsgs(id) {
+  if (id === "all") return msgs.filter(m => m.to === "all");
+  return msgs.filter(m => m.to !== "all" && (m.to === id || m.from_id === id));
+}
+function lastPreview(m) {
+  if (!m) return "No messages yet";
+  if (m.kind === "image") return "Image · " + m.file_name;
+  if (m.kind === "video") return "Video · " + m.file_name;
+  if (m.kind === "audio") return "Voice message";
+  if (m.kind === "file") return "File · " + m.file_name;
+  return m.text;
+}
+function pick(id) {
+  target = id;
+  const t = threadMsgs(id);
+  if (t.length) lastRead[id] = t[t.length - 1].seq;
+  lastRenderKey = "";
+  renderHeader();
+  renderPeers();
+  renderMsgs(true);
+}
+function renderHeader() {
+  const av = document.getElementById("head-av");
+  const ti = document.getElementById("head-title");
+  const sub = document.getElementById("head-sub");
+  const act = document.getElementById("head-actions");
+  if (target === "all" || !target) {
+    av.className = "avatar room";
+    av.textContent = "W";
+    ti.textContent = "Everyone (Wi-Fi room)";
+    sub.textContent = peers.filter(p => p.online).length + " device(s) online";
+    act.innerHTML = "";
+    return;
+  }
+  const p = peers.find(x => x.id === target);
+  av.className = "avatar";
+  av.textContent = p ? (p.name[0] || "D").toUpperCase() : "?";
+  ti.textContent = p ? p.name : target;
+  sub.textContent = p ? (p.online ? "Online · " : "Offline · ") + p.ip + ":" + p.tcp_port : "";
+  act.innerHTML = `<button class="icon-btn call" onclick="callAction('start',{to:target})" aria-label="Start voice call"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"/></svg>Call</button>`;
+}
+function renderPeers() {
+  const el = document.getElementById("peers");
+  const rows = [];
+  for (const p of peers) {
+    const tm = threadMsgs(p.id);
+    const lm = tm[tm.length - 1];
+    const readSeq = lastRead[p.id] || 0;
+    const unread = p.id === target ? 0 : tm.filter(m => !m.outgoing && m.seq > readSeq).length;
+    rows.push(`<div class="peer $${target===p.id?'active':''}" onclick="pick('$${esc(p.id)}')">
+      <div class="avatar">$${esc((p.name[0]||'D').toUpperCase())}<span class="dot $${p.online?'':'off'}"></span></div>
+      <div class="pinfo">
+        <div class="pname"><span>$${esc(p.name)}</span><span class="ptime">$${lm?fmtTime(lm.ts):''}</span></div>
+        <div class="plast">$${esc(lastPreview(lm))}</div>
+      </div>
+      $${unread ? `<span class="unread">$${unread}</span>` : ''}
+    </div>`);
+  }
+  const rm = threadMsgs("all");
+  const rlm = rm[rm.length - 1];
+  rows.push(`<div class="peer $${target==='all'?'active':''}" onclick="pick('all')">
+    <div class="avatar room">W</div>
+    <div class="pinfo">
+      <div class="pname"><span>Wi-Fi Room</span><span class="ptime">$${rlm?fmtTime(rlm.ts):''}</span></div>
+      <div class="plast">$${esc(lastPreview(rlm))}</div>
+    </div>
+  </div>`);
+  el.innerHTML = rows.join("");
+}
+function renderMsgs(force) {
+  const el = document.getElementById("msgs");
+  const list = threadMsgs(target || "all");
+  const key = target + ":" + list.length + ":" + (list.length ? list[list.length-1].seq + ":" + list[list.length-1].acked : "");
+  if (!force && key === lastRenderKey) return;
+  lastRenderKey = key;
+  const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 90;
+  if (!list.length) {
+    el.innerHTML = `<div class="empty">No messages here yet.<br>Send text, a voice note, an image, a video, or any file.</div>`;
+    return;
+  }
+  el.innerHTML = list.map(m => {
+    const tick = m.outgoing ? (m.acked ? " · delivered" : " · sent") : "";
+    const who = m.outgoing ? "You" : m.from_name;
+    let body = "";
+    const url = "/api/files/" + encodeURIComponent(m.stored_name || "");
+    if (m.kind === "image") {
+      body = `<div class="bubble media"><img src="$${url}" alt="$${esc(m.file_name)}" onclick="openStored('$${esc(m.stored_name)}')"></div>`;
+    } else if (m.kind === "video") {
+      body = `<div class="bubble media"><video controls preload="metadata" src="$${url}"></video><div class="file-act" style="padding:4px 2px 0"><button onclick="openStored('$${esc(m.stored_name)}')">Open</button><a href="$${url}?download=1">Save</a></div></div>`;
+    } else if (m.kind === "audio") {
+      body = `<div class="bubble"><div style="font-size:11px;color:var(--muted);margin-bottom:3px">Voice message</div><audio controls preload="metadata" src="$${url}"></audio></div>`;
+    } else if (m.kind === "file") {
+      body = `<div class="bubble"><div class="file-card"><div class="file-ico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#8fbfff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg></div><div class="file-meta"><div class="file-name">$${esc(m.file_name)}</div><div class="file-sz">$${fmtSize(m.file_size||0)}</div><div class="file-act"><button onclick="openStored('$${esc(m.stored_name)}')">Open</button><a href="$${url}?download=1">Save</a></div></div></div></div>`;
+    } else {
+      body = `<div class="bubble">$${esc(m.text)}</div>`;
+    }
+    return `<div class="msg $${m.outgoing?'me':''}">$${body}<div class="meta">$${esc(who)} · $${fmtTime(m.ts)}$${tick}</div></div>`;
+  }).join("");
+  if (force || atBottom) el.scrollTop = el.scrollHeight;
+}
+function renderCall(call) {
+  const bar = document.getElementById("call-banner");
+  const txt = document.getElementById("call-txt");
+  const btns = document.getElementById("call-btns");
+  if (!call || call.phase === "idle") {
+    bar.classList.remove("show");
+    return;
+  }
+  bar.classList.add("show");
+  if (call.phase === "ringing") {
+    txt.textContent = "Incoming voice call from " + call.peer_name;
+    btns.innerHTML = `<button class="icon-btn call" onclick="callAction('accept')">Answer</button><button class="icon-btn danger" onclick="callAction('reject')">Decline</button>`;
+  } else if (call.phase === "outgoing") {
+    txt.textContent = "Calling " + call.peer_name + "...";
+    btns.innerHTML = `<button class="icon-btn danger" onclick="callAction('end')">Cancel</button>`;
+  } else {
+    txt.textContent = "On call with " + call.peer_name + " (tx " + call.tx_packets + " · rx " + call.rx_packets + ")";
+    btns.innerHTML = `<button class="icon-btn danger" onclick="callAction('end')">Hang up</button>`;
+  }
+}
+async function refresh() {
+  try {
+    const [st, pr, ms, cs, vs] = await Promise.all([
+      fetch("/api/status").then(r => r.json()),
+      fetch("/api/peers").then(r => r.json()),
+      fetch("/api/messages").then(r => r.json()),
+      fetch("/api/call/status").then(r => r.json()),
+      fetch("/api/voice/status").then(r => r.json()),
+    ]);
+    document.getElementById("me-label").textContent = st.name + " (:" + st.tcp_port + ")";
+    peers = pr.peers || [];
+    msgs = ms.messages || [];
+    if (!target) {
+      target = peers.length ? peers[0].id : "all";
+    }
+    const cur = threadMsgs(target);
+    if (cur.length) lastRead[target] = cur[cur.length - 1].seq;
+    renderHeader();
+    renderPeers();
+    renderMsgs(false);
+    renderCall(cs);
+    recording = !!vs.recording;
+    document.getElementById("rec-bar").classList.toggle("show", recording);
+    document.getElementById("text").style.display = recording ? "none" : "block";
+    document.getElementById("send-btn").style.display = recording ? "none" : "inline-block";
+    if (recording) {
+      const s = Math.floor((vs.elapsed_ms || 0) / 1000);
+      document.getElementById("rec-time").textContent = Math.floor(s/60) + ":" + String(s%60).padStart(2,"0");
+    }
+  } catch (e) {}
+}
+async function sendMsg() {
+  const inp = document.getElementById("text");
+  const text = inp.value.trim();
+  if (!text) return;
+  inp.value = "";
+  await fetch("/api/send", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({to: target || "all", text}),
+  });
+  await refresh();
+}
+async function sendFilePath(path) {
+  if (!path) return;
+  await fetch("/api/send-file", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({to: target || "all", path}),
+  });
+  await refresh();
+}
+function pickFile() {
+  if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.pickFile) {
+    window.webkit.messageHandlers.pickFile.postMessage(target || "all");
+    return;
+  }
+  const p = prompt("Enter full file path to send (image, video, audio, or any file):");
+  if (p) sendFilePath(p.trim());
+}
+async function toggleVoice() {
+  if (recording) {
+    await stopVoice(false);
+    return;
+  }
+  await fetch("/api/voice/start", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({to: target || "all"}),
+  });
+  await refresh();
+}
+async function stopVoice(cancel) {
+  await fetch("/api/voice/stop", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({cancel: !!cancel}),
+  });
+  await refresh();
+}
+async function callAction(act, payload) {
+  await fetch("/api/call/" + act, {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(payload || {}),
+  });
+  await refresh();
+}
+async function addPeer() {
+  const host = document.getElementById("phost").value.trim();
+  const port = parseInt(document.getElementById("pport").value || "45889", 10);
+  if (!host) return;
+  await fetch("/api/peer", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({host, port}),
+  });
+  document.getElementById("phost").value = "";
+  await refresh();
+}
+async function openStored(name) {
+  await fetch("/api/open-file", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({name}),
+  });
+}
+function openFolder() { openStored(""); }
+
+refresh();
+setInterval(refresh, 800);
+</script>
+</body>
+</html>
+"""
+}

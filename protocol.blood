@@ -1,0 +1,480 @@
+namespace lanmsg
+
+pub const VERSION: str = "0.1.0"
+pub const DEFAULT_TCP_PORT: u16 = 45889
+pub const DEFAULT_HTTP_PORT: u16 = 45890
+pub const DEFAULT_MCAST_PORT: u16 = 45888
+// 239.255.45.88 = (239<<24)|(255<<16)|(45<<8)|88
+pub const MCAST_GROUP_U32: u32 = 4026477912
+pub const PEER_TIMEOUT_MS: i64 = 15000
+pub const BEACON_INTERVAL_NS: u64 = 3_000_000_000
+pub const MAX_MSG_BYTES: u64 = 65536
+pub const MAX_FILE_BYTES: u64 = 200 * 1024 * 1024
+
+pub struct LanError {
+    pub message: str,
+}
+
+pub fn make_err(msg: str) -> LanError {
+    LanError { message: msg.clone() }
+}
+
+pub fn ipv4_from_octets(a: u32, b: u32, c: u32, d: u32) -> std.sys.Ipv4Addr {
+    std.sys.Ipv4Addr { addr: (a << 24) | (b << 16) | (c << 8) | d }
+}
+
+pub fn ipv4_to_str(ip: std.sys.Ipv4Addr) -> str {
+    let a = (ip.addr >> 24) & 255
+    let b = (ip.addr >> 16) & 255
+    let c = (ip.addr >> 8) & 255
+    let d = ip.addr & 255
+    "${a}.${b}.${c}.${d}"
+}
+
+pub fn parse_ipv4(text: str) -> std.sys.Ipv4Addr fails { LanError } {
+    let parts = text.trim().split(".")
+    if parts.len() != 4 {
+        fail make_err("invalid IPv4 address: '$text'")
+    }
+    let vals: Vec<u32> = []
+    for p in parts {
+        let v = std.num.parse_u32(p) catch {
+            std.Malformed { .. } => fail make_err("invalid IPv4 octet: '$p'"),
+            std.Overflow { .. } => fail make_err("invalid IPv4 octet: '$p'"),
+        }
+        if v > 255 {
+            fail make_err("IPv4 octet out of range: '$p'")
+        }
+        vals.push(v)
+    }
+    ipv4_from_octets(vals[0], vals[1], vals[2], vals[3])
+}
+
+pub fn parse_host_port(raw: str, default_port: u16) -> (str, u16) fails { LanError } {
+    let t = raw.trim()
+    if t.is_empty() {
+        fail make_err("empty host:port")
+    }
+    let colon = (try t.find(":")).ok()
+    if colon is .Some(pos) {
+        let hv: view str = t[0..pos]
+        let pv: view str = t[(pos + 1)..t.len()]
+        let port = std.num.parse_u16(pv.to_owned()) catch {
+            std.Malformed { .. } => fail make_err("invalid port in '$t'"),
+            std.Overflow { .. } => fail make_err("invalid port in '$t'"),
+        }
+        return (hv.to_owned(), port)
+    }
+    (t, default_port)
+}
+
+pub fn json_escape(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 8)
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b == '"' {
+            out.push_str("\\\"")
+        } else if b == '\\' {
+            out.push_str("\\\\")
+        } else if b == '\n' {
+            out.push_str("\\n")
+        } else if b == '\r' {
+            out.push_str("\\r")
+        } else if b == '\t' {
+            out.push_str("\\t")
+        } else if b < 32 {
+            out.push_byte(' ')
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() ?? ""
+}
+
+pub fn hex_nibble(n: u8) -> u8 {
+    if n < 10 { '0' + n } else { 'a' + (n - 10) }
+}
+
+pub fn u64_to_hex(v: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(16)
+    loop (i: u64 = 16) {
+        if i == 0 {
+            break
+        }
+        let next = i - 1
+        let shift = next * 4
+        let nib = ((v >> shift) & 15).to_u8()
+        out.push_byte(hex_nibble(nib))
+        continue(next)
+    }
+    out.to_str() ?? "0"
+}
+
+@overflow(wrap)
+pub fn make_node_id(name: str, seed_ns: u64) -> str {
+    let h: u64 = seed_ns ^ 14695981039346656037
+    for i in 0u64..name.len() {
+        h = h ^ name.byte(i).to_u64()
+        h = h * 1099511628211
+    }
+    let full = u64_to_hex(h)
+    let short_v: view str = full[0..12]
+    short_v.to_owned()
+}
+
+pub fn json_str_field(v: std.json.Value, key: str) -> str {
+    let .Some(fv) = v.get_view(key) else { return "" }
+    fv.as_str() ?? ""
+}
+
+pub fn json_i64_field(v: std.json.Value, key: str) -> i64 {
+    let .Some(fv) = v.get_view(key) else { return 0 }
+    if fv.as_i64() is .Some(n) {
+        return n
+    }
+    if fv.as_u64() is .Some(u) {
+        return u.to_i64()
+    }
+    0
+}
+
+pub fn json_u16_field(v: std.json.Value, key: str) -> u16 {
+    let n = json_i64_field(v, key)
+    if n <= 0 || n > 65535 {
+        return 0
+    }
+    n.to_u16()
+}
+
+pub struct HelloPacket {
+    pub id: str,
+    pub name: str,
+    pub tcp_port: u16,
+    pub ts: i64,
+}
+
+pub struct ChatMessage {
+    pub seq: u64,
+    pub id: str,
+    pub from_id: str,
+    pub from_name: str,
+    pub to_id: str,
+    pub kind: str,
+    pub text: str,
+    pub file_name: str,
+    pub stored_name: str,
+    pub file_size: u64,
+    pub mime: str,
+    pub ts: i64,
+    pub outgoing: bool,
+    pub acked: bool,
+}
+
+pub struct FileHeader {
+    pub id: str,
+    pub from_id: str,
+    pub from_name: str,
+    pub to_id: str,
+    pub kind: str,
+    pub file_name: str,
+    pub file_size: u64,
+    pub mime: str,
+    pub ts: i64,
+}
+
+pub struct AckPacket {
+    pub msg_id: str,
+    pub from_id: str,
+}
+
+pub struct CallSignal {
+    pub kind: str,
+    pub call_id: str,
+    pub from_id: str,
+    pub from_name: str,
+    pub from_ip: str,
+    pub from_tcp_port: u16,
+    pub audio_port: u16,
+    pub ts: i64,
+}
+
+pub enum WirePacket {
+    Hello { pkt: HelloPacket },
+    Msg { msg: ChatMessage },
+    Ack { pkt: AckPacket },
+    Call { sig: CallSignal },
+    File { hdr: FileHeader },
+}
+
+pub fn encode_file_header(f: FileHeader) -> str {
+    let id = json_escape(f.id)
+    let fid = json_escape(f.from_id)
+    let fname = json_escape(f.from_name)
+    let to = json_escape(f.to_id)
+    let kind = json_escape(f.kind)
+    let fnm = json_escape(f.file_name)
+    let mime = json_escape(f.mime)
+    "{\"type\":\"file\",\"id\":\"$id\",\"from_id\":\"$fid\",\"from_name\":\"$fname\",\"to\":\"$to\",\"kind\":\"$kind\",\"file_name\":\"$fnm\",\"file_size\":${f.file_size},\"mime\":\"$mime\",\"ts\":${f.ts}}\n"
+}
+
+pub fn mime_and_kind_for_file(file_name: str) -> (str, str) {
+    let lower = lower_ascii(file_name)
+    if lower.ends_with(".png") { return ("image/png", "image") }
+    if lower.ends_with(".jpg") || lower.ends_with(".jpeg") { return ("image/jpeg", "image") }
+    if lower.ends_with(".gif") { return ("image/gif", "image") }
+    if lower.ends_with(".webp") { return ("image/webp", "image") }
+    if lower.ends_with(".svg") { return ("image/svg+xml", "image") }
+    if lower.ends_with(".mp4") || lower.ends_with(".m4v") { return ("video/mp4", "video") }
+    if lower.ends_with(".webm") { return ("video/webm", "video") }
+    if lower.ends_with(".mkv") { return ("video/x-matroska", "video") }
+    if lower.ends_with(".mov") { return ("video/quicktime", "video") }
+    if lower.ends_with(".wav") { return ("audio/wav", "audio") }
+    if lower.ends_with(".mp3") { return ("audio/mpeg", "audio") }
+    if lower.ends_with(".ogg") || lower.ends_with(".opus") { return ("audio/ogg", "audio") }
+    if lower.ends_with(".m4a") { return ("audio/mp4", "audio") }
+    if lower.ends_with(".pdf") { return ("application/pdf", "file") }
+    if lower.ends_with(".txt") || lower.ends_with(".md") { return ("text/plain; charset=utf-8", "file") }
+    ("application/octet-stream", "file")
+}
+
+pub fn sanitize_file_name(name: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(name.len())
+    for i in 0u64..name.len() {
+        let b = name.byte(i)
+        let ok = (b >= 'a' && b <= 'z')
+            || (b >= 'A' && b <= 'Z')
+            || (b >= '0' && b <= '9')
+            || b == '.' || b == '-' || b == '_' || b == ' '
+        if ok {
+            out.push_byte(b)
+        } else {
+            out.push_byte('_')
+        }
+    }
+    let clean = (out.to_str() ?? "file").trim()
+    if clean.is_empty() || clean == "." || clean == ".." { "file" } else { clean }
+}
+
+pub fn encode_call_signal(s: CallSignal) -> str {
+    let kind = json_escape(s.kind)
+    let cid = json_escape(s.call_id)
+    let fid = json_escape(s.from_id)
+    let fname = json_escape(s.from_name)
+    let fip = json_escape(s.from_ip)
+    "{\"type\":\"$kind\",\"call_id\":\"$cid\",\"from_id\":\"$fid\",\"from_name\":\"$fname\",\"from_ip\":\"$fip\",\"from_tcp_port\":${s.from_tcp_port},\"audio_port\":${s.audio_port},\"ts\":${s.ts}}\n"
+}
+
+pub fn encode_hello(h: HelloPacket) -> str {
+    let id = json_escape(h.id)
+    let name = json_escape(h.name)
+    "{\"type\":\"hello\",\"id\":\"$id\",\"name\":\"$name\",\"tcp_port\":${h.tcp_port},\"ts\":${h.ts}}\n"
+}
+
+pub fn encode_msg_wire(m: ChatMessage) -> str {
+    let id = json_escape(m.id)
+    let fid = json_escape(m.from_id)
+    let fname = json_escape(m.from_name)
+    let to = json_escape(m.to_id)
+    let kind = json_escape(if m.kind.is_empty() { "text" } else { m.kind.clone() })
+    let text = json_escape(m.text)
+    "{\"type\":\"msg\",\"id\":\"$id\",\"from_id\":\"$fid\",\"from_name\":\"$fname\",\"to\":\"$to\",\"kind\":\"$kind\",\"text\":\"$text\",\"ts\":${m.ts}}\n"
+}
+
+pub fn encode_msg_record(m: ChatMessage) -> str {
+    let id = json_escape(m.id)
+    let fid = json_escape(m.from_id)
+    let fname = json_escape(m.from_name)
+    let to = json_escape(m.to_id)
+    let kind = json_escape(if m.kind.is_empty() { "text" } else { m.kind.clone() })
+    let text = json_escape(m.text)
+    let fnm = json_escape(m.file_name)
+    let snm = json_escape(m.stored_name)
+    let mime = json_escape(m.mime)
+    let out_b = if m.outgoing { "true" } else { "false" }
+    let ack_b = if m.acked { "true" } else { "false" }
+    "{\"seq\":${m.seq},\"id\":\"$id\",\"from_id\":\"$fid\",\"from_name\":\"$fname\",\"to\":\"$to\",\"kind\":\"$kind\",\"text\":\"$text\",\"file_name\":\"$fnm\",\"stored_name\":\"$snm\",\"file_size\":${m.file_size},\"mime\":\"$mime\",\"ts\":${m.ts},\"outgoing\":$out_b,\"acked\":$ack_b}"
+}
+
+pub fn encode_ack(a: AckPacket) -> str {
+    let mid = json_escape(a.msg_id)
+    let fid = json_escape(a.from_id)
+    "{\"type\":\"ack\",\"msg_id\":\"$mid\",\"from_id\":\"$fid\"}\n"
+}
+
+pub fn decode_wire_packet(line: str) -> WirePacket fails { LanError } {
+    let trimmed = line.trim()
+    if trimmed.is_empty() {
+        fail make_err("empty packet")
+    }
+    let val = std.json.Value.parse(trimmed) catch {
+        std.json.Bad { .. } => fail make_err("bad JSON packet"),
+    }
+    let typ = json_str_field(val, "type")
+    if typ == "hello" {
+        let id = json_str_field(val, "id")
+        let port = json_u16_field(val, "tcp_port")
+        if id.is_empty() || port == 0 {
+            fail make_err("incomplete hello packet")
+        }
+        return .Hello {
+            pkt: HelloPacket {
+                id: move id,
+                name: json_str_field(val, "name"),
+                tcp_port: port,
+                ts: json_i64_field(val, "ts"),
+            },
+        }
+    }
+    if typ == "msg" {
+        let id = json_str_field(val, "id")
+        let fid = json_str_field(val, "from_id")
+        let text = json_str_field(val, "text")
+        if id.is_empty() || fid.is_empty() {
+            fail make_err("incomplete msg packet")
+        }
+        let to_raw = json_str_field(val, "to")
+        let to_id = if to_raw.is_empty() { "all" } else { to_raw }
+        let kind_raw = json_str_field(val, "kind")
+        let kind = if kind_raw.is_empty() { "text" } else { kind_raw }
+        return .Msg {
+            msg: ChatMessage {
+                seq: 0,
+                id: move id,
+                from_id: move fid,
+                from_name: json_str_field(val, "from_name"),
+                to_id: move to_id,
+                kind: move kind,
+                text: move text,
+                file_name: "",
+                stored_name: "",
+                file_size: 0,
+                mime: "",
+                ts: json_i64_field(val, "ts"),
+                outgoing: false,
+                acked: false,
+            },
+        }
+    }
+    if typ == "ack" {
+        let mid = json_str_field(val, "msg_id")
+        let fid = json_str_field(val, "from_id")
+        if mid.is_empty() {
+            fail make_err("incomplete ack packet")
+        }
+        return .Ack {
+            pkt: AckPacket {
+                msg_id: move mid,
+                from_id: move fid,
+            },
+        }
+    }
+    if typ == "file" {
+        let id = json_str_field(val, "id")
+        let fid = json_str_field(val, "from_id")
+        let fnm = json_str_field(val, "file_name")
+        let sz_i = json_i64_field(val, "file_size")
+        if id.is_empty() || fid.is_empty() || fnm.is_empty() || sz_i < 0 {
+            fail make_err("incomplete file header")
+        }
+        let to_raw = json_str_field(val, "to")
+        let to_id = if to_raw.is_empty() { "all" } else { to_raw }
+        let (guess_mime, guess_kind) = mime_and_kind_for_file(fnm)
+        let k_raw = json_str_field(val, "kind")
+        let m_raw = json_str_field(val, "mime")
+        return .File {
+            hdr: FileHeader {
+                id: move id,
+                from_id: move fid,
+                from_name: json_str_field(val, "from_name"),
+                to_id: move to_id,
+                kind: if k_raw.is_empty() { guess_kind } else { k_raw },
+                file_name: move fnm,
+                file_size: sz_i.to_u64(),
+                mime: if m_raw.is_empty() { guess_mime } else { m_raw },
+                ts: json_i64_field(val, "ts"),
+            },
+        }
+    }
+    if typ == "call_offer" || typ == "call_accept" || typ == "call_reject" || typ == "call_end" {
+        let cid = json_str_field(val, "call_id")
+        if cid.is_empty() {
+            fail make_err("incomplete call signal")
+        }
+        return .Call {
+            sig: CallSignal {
+                kind: move typ,
+                call_id: move cid,
+                from_id: json_str_field(val, "from_id"),
+                from_name: json_str_field(val, "from_name"),
+                from_ip: json_str_field(val, "from_ip"),
+                from_tcp_port: json_u16_field(val, "from_tcp_port"),
+                audio_port: json_u16_field(val, "audio_port"),
+                ts: json_i64_field(val, "ts"),
+            },
+        }
+    }
+    fail make_err("unknown packet type: '$typ'")
+}
+
+pub fn decode_msg_record(line: str) -> ChatMessage fails { LanError } {
+    let val = std.json.Value.parse(line.trim()) catch {
+        std.json.Bad { .. } => fail make_err("bad message record"),
+    }
+    let out_b = if val.get_view("outgoing") is .Some(v) { v.as_bool() ?? false } else { false }
+    let ack_b = if val.get_view("acked") is .Some(v) { v.as_bool() ?? false } else { false }
+    let seq_i = json_i64_field(val, "seq")
+    let sz_i = json_i64_field(val, "file_size")
+    let k_raw = json_str_field(val, "kind")
+    ChatMessage {
+        seq: if seq_i < 0 { 0 } else { seq_i.to_u64() },
+        id: json_str_field(val, "id"),
+        from_id: json_str_field(val, "from_id"),
+        from_name: json_str_field(val, "from_name"),
+        to_id: json_str_field(val, "to"),
+        kind: if k_raw.is_empty() { "text" } else { k_raw },
+        text: json_str_field(val, "text"),
+        file_name: json_str_field(val, "file_name"),
+        stored_name: json_str_field(val, "stored_name"),
+        file_size: if sz_i < 0 { 0 } else { sz_i.to_u64() },
+        mime: json_str_field(val, "mime"),
+        ts: json_i64_field(val, "ts"),
+        outgoing: out_b,
+        acked: ack_b,
+    }
+}
+
+pub fn now_ms() -> i64 needs { std.sys.Clock } {
+    let ts = std.sys.Clock.wall()
+    ts.ns / 1_000_000
+}
+
+pub fn bytes_to_str_lossy(data: [u8]) -> str {
+    let valid = try std.text.from_utf8_slice(data)
+    match valid {
+        .Ok(s) => s,
+        .Err(_) => {
+            let buf = std.bytes.Bytes.with_capacity(data.len())
+            for b in data {
+                if b < 128 {
+                    buf.push_byte(b)
+                } else {
+                    buf.push_byte('?')
+                }
+            }
+            buf.to_str() ?? ""
+        },
+    }
+}
+
+pub fn lower_ascii(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b >= 65 && b <= 90 {
+            out.push_byte(b + 32)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() ?? s.clone()
+}

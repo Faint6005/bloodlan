@@ -1,0 +1,8 @@
+.blood/
+lanmsg
+*.log
+android/.gradle/
+android/app/build/
+android/app/src/main/jniLibs/
+android/local.properties
+desktop/__pycache__/

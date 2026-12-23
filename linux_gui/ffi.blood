@@ -1,0 +1,298 @@
+namespace lanmsg_gui
+
+pub const GTK_WINDOW_TOPLEVEL: i32 = 0
+pub const GTK_WIN_POS_CENTER: i32 = 1
+pub const GTK_ORIENTATION_HORIZONTAL: i32 = 0
+pub const GTK_ORIENTATION_VERTICAL: i32 = 1
+pub const GTK_POLICY_AUTOMATIC: i32 = 1
+pub const GTK_POLICY_NEVER: i32 = 2
+pub const GTK_FILE_CHOOSER_ACTION_OPEN: i32 = 0
+pub const GTK_RESPONSE_ACCEPT: i32 = -3
+pub const GTK_RESPONSE_OK: i32 = -5
+pub const GTK_STYLE_PROVIDER_PRIORITY_APPLICATION: u32 = 600
+pub const GTK_ICON_SIZE_BUTTON: i32 = 4
+pub const GDK_CONTROL_MASK: u32 = 4
+pub const KEY_Q: u32 = 113
+pub const KEY_O: u32 = 111
+pub const KEY_V: u32 = 118
+pub const KEY_ESCAPE: u32 = 65307
+pub const GDK_SHIFT_MASK: u32 = 1
+pub const GTK_ALIGN_FILL: i32 = 0
+pub const GTK_ALIGN_START: i32 = 1
+pub const GTK_ALIGN_END: i32 = 2
+pub const GTK_ALIGN_CENTER: i32 = 3
+pub const GTK_WRAP_WORD_CHAR: i32 = 3
+pub const PANGO_ELLIPSIZE_END: i32 = 3
+pub const IND_CAT_COMMUNICATIONS: i32 = 1
+pub const IND_STATUS_ACTIVE: i32 = 1
+pub const G_TYPE_STRING: u64 = 64
+pub const G_TYPE_OBJECT: u64 = 80
+pub const GST_STATE_NULL: i32 = 1
+pub const GST_STATE_PAUSED: i32 = 3
+pub const GST_STATE_PLAYING: i32 = 4
+
+pub extern service Gtk {
+    fn init(argc: Option<std.ffi.Ptr<i32>>, argv: Option<std.ffi.Ptr<u64>>) = "gtk_init";
+    fn events_pending() -> i32 = "gtk_events_pending";
+    fn main_iteration_do(blocking: i32) -> i32 = "gtk_main_iteration_do";
+
+    fn window_new(kind: i32) -> std.ffi.MutPtr<u8> = "gtk_window_new";
+    fn window_set_default_size(w: std.ffi.MutPtr<u8>, width: i32, height: i32) = "gtk_window_set_default_size";
+    fn window_set_position(w: std.ffi.MutPtr<u8>, pos: i32) = "gtk_window_set_position";
+    fn window_set_title(w: std.ffi.MutPtr<u8>, title: std.ffi.CStr) = "gtk_window_set_title";
+    fn window_set_titlebar(w: std.ffi.MutPtr<u8>, bar: std.ffi.MutPtr<u8>) = "gtk_window_set_titlebar";
+    fn window_set_icon_from_file(w: std.ffi.MutPtr<u8>, path: std.ffi.CStr, err: Option<std.ffi.MutPtr<u8>>) -> i32 = "gtk_window_set_icon_from_file";
+    fn window_set_default_icon_name(name: std.ffi.CStr) = "gtk_window_set_default_icon_name";
+    fn window_get_size(w: std.ffi.MutPtr<u8>, mut width: i32, mut height: i32) = "gtk_window_get_size";
+    fn window_resize(w: std.ffi.MutPtr<u8>, width: i32, height: i32) = "gtk_window_resize";
+    fn window_present(w: std.ffi.MutPtr<u8>) = "gtk_window_present";
+    fn window_add_accel_group(w: std.ffi.MutPtr<u8>, grp: std.ffi.MutPtr<u8>) = "gtk_window_add_accel_group";
+    fn screen_get_width(scr: std.ffi.MutPtr<u8>) -> i32 = "gdk_screen_get_width";
+    fn screen_get_height(scr: std.ffi.MutPtr<u8>) -> i32 = "gdk_screen_get_height";
+
+    fn widget_show_all(w: std.ffi.MutPtr<u8>) = "gtk_widget_show_all";
+    fn widget_show(w: std.ffi.MutPtr<u8>) = "gtk_widget_show";
+    fn widget_hide(w: std.ffi.MutPtr<u8>) = "gtk_widget_hide";
+    fn widget_get_visible(w: std.ffi.MutPtr<u8>) -> i32 = "gtk_widget_get_visible";
+    fn widget_set_size_request(w: std.ffi.MutPtr<u8>, width: i32, height: i32) = "gtk_widget_set_size_request";
+    fn widget_set_name(w: std.ffi.MutPtr<u8>, name: std.ffi.CStr) = "gtk_widget_set_name";
+    fn widget_get_name(w: std.ffi.MutPtr<u8>) -> std.ffi.CStr = "gtk_widget_get_name";
+    fn widget_set_sensitive(w: std.ffi.MutPtr<u8>, s: i32) = "gtk_widget_set_sensitive";
+    fn widget_set_tooltip_text(w: std.ffi.MutPtr<u8>, txt: std.ffi.CStr) = "gtk_widget_set_tooltip_text";
+    fn widget_set_hexpand(w: std.ffi.MutPtr<u8>, e: i32) = "gtk_widget_set_hexpand";
+    fn widget_set_vexpand(w: std.ffi.MutPtr<u8>, e: i32) = "gtk_widget_set_vexpand";
+    fn widget_set_halign(w: std.ffi.MutPtr<u8>, a: i32) = "gtk_widget_set_halign";
+    fn widget_set_valign(w: std.ffi.MutPtr<u8>, a: i32) = "gtk_widget_set_valign";
+    fn widget_set_margin_start(w: std.ffi.MutPtr<u8>, m: i32) = "gtk_widget_set_margin_start";
+    fn widget_set_margin_end(w: std.ffi.MutPtr<u8>, m: i32) = "gtk_widget_set_margin_end";
+    fn widget_set_margin_top(w: std.ffi.MutPtr<u8>, m: i32) = "gtk_widget_set_margin_top";
+    fn widget_set_margin_bottom(w: std.ffi.MutPtr<u8>, m: i32) = "gtk_widget_set_margin_bottom";
+    fn widget_get_style_context(w: std.ffi.MutPtr<u8>) -> std.ffi.MutPtr<u8> = "gtk_widget_get_style_context";
+    fn widget_add_accelerator(w: std.ffi.MutPtr<u8>, sig: std.ffi.CStr, grp: std.ffi.MutPtr<u8>, key: u32, mods: u32, flags: i32) = "gtk_widget_add_accelerator";
+    fn widget_destroy(w: std.ffi.MutPtr<u8>) = "gtk_widget_destroy";
+    fn widget_get_allocated_width(w: std.ffi.MutPtr<u8>) -> i32 = "gtk_widget_get_allocated_width";
+    fn widget_get_allocated_height(w: std.ffi.MutPtr<u8>) -> i32 = "gtk_widget_get_allocated_height";
+
+    fn style_context_add_class(ctx: std.ffi.MutPtr<u8>, cls: std.ffi.CStr) = "gtk_style_context_add_class";
+    fn style_context_remove_class(ctx: std.ffi.MutPtr<u8>, cls: std.ffi.CStr) = "gtk_style_context_remove_class";
+    fn style_context_add_provider_for_screen(scr: std.ffi.MutPtr<u8>, prov: std.ffi.MutPtr<u8>, prio: u32) = "gtk_style_context_add_provider_for_screen";
+    fn css_provider_new() -> std.ffi.MutPtr<u8> = "gtk_css_provider_new";
+    fn css_provider_load_from_data(prov: std.ffi.MutPtr<u8>, data: std.ffi.CStr, len: i64, err: Option<std.ffi.MutPtr<u8>>) -> i32 = "gtk_css_provider_load_from_data";
+    fn screen_get_default() -> std.ffi.MutPtr<u8> = "gdk_screen_get_default";
+
+    fn header_bar_new() -> std.ffi.MutPtr<u8> = "gtk_header_bar_new";
+    fn header_bar_set_show_close_button(bar: std.ffi.MutPtr<u8>, s: i32) = "gtk_header_bar_set_show_close_button";
+    fn header_bar_set_title(bar: std.ffi.MutPtr<u8>, title: std.ffi.CStr) = "gtk_header_bar_set_title";
+    fn header_bar_set_subtitle(bar: std.ffi.MutPtr<u8>, sub: std.ffi.CStr) = "gtk_header_bar_set_subtitle";
+    fn header_bar_pack_end(bar: std.ffi.MutPtr<u8>, child: std.ffi.MutPtr<u8>) = "gtk_header_bar_pack_end";
+
+    fn box_new(orient: i32, spacing: i32) -> std.ffi.MutPtr<u8> = "gtk_box_new";
+    fn box_pack_start(b: std.ffi.MutPtr<u8>, child: std.ffi.MutPtr<u8>, expand: i32, fill: i32, pad: u32) = "gtk_box_pack_start";
+    fn box_pack_end(b: std.ffi.MutPtr<u8>, child: std.ffi.MutPtr<u8>, expand: i32, fill: i32, pad: u32) = "gtk_box_pack_end";
+    fn container_add(c: std.ffi.MutPtr<u8>, child: std.ffi.MutPtr<u8>) = "gtk_container_add";
+    fn bin_get_child(bin: std.ffi.MutPtr<u8>) -> Option<std.ffi.MutPtr<u8>> = "gtk_bin_get_child";
+    fn container_set_border_width(c: std.ffi.MutPtr<u8>, bw: u32) = "gtk_container_set_border_width";
+
+    fn paned_new(orient: i32) -> std.ffi.MutPtr<u8> = "gtk_paned_new";
+    fn paned_pack1(p: std.ffi.MutPtr<u8>, child: std.ffi.MutPtr<u8>, resize: i32, shrink: i32) = "gtk_paned_pack1";
+    fn paned_pack2(p: std.ffi.MutPtr<u8>, child: std.ffi.MutPtr<u8>, resize: i32, shrink: i32) = "gtk_paned_pack2";
+    fn paned_set_position(p: std.ffi.MutPtr<u8>, pos: i32) = "gtk_paned_set_position";
+
+    fn scrolled_window_new(hadj: Option<std.ffi.MutPtr<u8>>, vadj: Option<std.ffi.MutPtr<u8>>) -> std.ffi.MutPtr<u8> = "gtk_scrolled_window_new";
+    fn scrolled_window_set_policy(sw: std.ffi.MutPtr<u8>, hpol: i32, vpol: i32) = "gtk_scrolled_window_set_policy";
+    fn scrolled_window_get_vadjustment(sw: std.ffi.MutPtr<u8>) -> std.ffi.MutPtr<u8> = "gtk_scrolled_window_get_vadjustment";
+    fn adjustment_get_upper(adj: std.ffi.MutPtr<u8>) -> f64 = "gtk_adjustment_get_upper";
+    fn adjustment_get_page_size(adj: std.ffi.MutPtr<u8>) -> f64 = "gtk_adjustment_get_page_size";
+    fn adjustment_get_value(adj: std.ffi.MutPtr<u8>) -> f64 = "gtk_adjustment_get_value";
+    fn adjustment_set_value(adj: std.ffi.MutPtr<u8>, val: f64) = "gtk_adjustment_set_value";
+
+    fn label_new(text: std.ffi.CStr) -> std.ffi.MutPtr<u8> = "gtk_label_new";
+    fn label_set_text(lbl: std.ffi.MutPtr<u8>, text: std.ffi.CStr) = "gtk_label_set_text";
+    fn label_set_line_wrap(lbl: std.ffi.MutPtr<u8>, wrap: i32) = "gtk_label_set_line_wrap";
+    fn label_set_line_wrap_mode(lbl: std.ffi.MutPtr<u8>, mode: i32) = "gtk_label_set_line_wrap_mode";
+    fn label_set_selectable(lbl: std.ffi.MutPtr<u8>, sel: i32) = "gtk_label_set_selectable";
+    fn label_set_xalign(lbl: std.ffi.MutPtr<u8>, x: f32) = "gtk_label_set_xalign";
+    fn label_set_max_width_chars(lbl: std.ffi.MutPtr<u8>, n: i32) = "gtk_label_set_max_width_chars";
+    fn label_set_ellipsize(lbl: std.ffi.MutPtr<u8>, mode: i32) = "gtk_label_set_ellipsize";
+
+    fn button_new() -> std.ffi.MutPtr<u8> = "gtk_button_new";
+    fn button_new_with_label(label: std.ffi.CStr) -> std.ffi.MutPtr<u8> = "gtk_button_new_with_label";
+    fn button_new_from_icon_name(icon: std.ffi.CStr, size: i32) -> std.ffi.MutPtr<u8> = "gtk_button_new_from_icon_name";
+    fn button_set_label(btn: std.ffi.MutPtr<u8>, label: std.ffi.CStr) = "gtk_button_set_label";
+    fn button_set_image(btn: std.ffi.MutPtr<u8>, img: std.ffi.MutPtr<u8>) = "gtk_button_set_image";
+    fn button_set_always_show_image(btn: std.ffi.MutPtr<u8>, always: i32) = "gtk_button_set_always_show_image";
+    fn image_new_from_icon_name(icon: std.ffi.CStr, size: i32) -> std.ffi.MutPtr<u8> = "gtk_image_new_from_icon_name";
+
+    fn entry_new() -> std.ffi.MutPtr<u8> = "gtk_entry_new";
+    fn entry_get_text(e: std.ffi.MutPtr<u8>) -> std.ffi.CStr = "gtk_entry_get_text";
+    fn entry_set_text(e: std.ffi.MutPtr<u8>, txt: std.ffi.CStr) = "gtk_entry_set_text";
+    fn entry_set_placeholder_text(e: std.ffi.MutPtr<u8>, txt: std.ffi.CStr) = "gtk_entry_set_placeholder_text";
+    fn editable_get_position(e: std.ffi.MutPtr<u8>) -> i32 = "gtk_editable_get_position";
+    fn editable_insert_text(e: std.ffi.MutPtr<u8>, txt: std.ffi.CStr, len: i32, mut pos: i32) = "gtk_editable_insert_text";
+
+    fn clipboard_get(atom: std.ffi.MutPtr<u8>) -> std.ffi.MutPtr<u8> = "gtk_clipboard_get";
+    fn clipboard_set_text(cb: std.ffi.MutPtr<u8>, txt: std.ffi.CStr, len: i32) = "gtk_clipboard_set_text";
+    fn clipboard_wait_for_text(cb: std.ffi.MutPtr<u8>) -> Option<std.ffi.CStr> = "gtk_clipboard_wait_for_text";
+    fn clipboard_wait_for_image(cb: std.ffi.MutPtr<u8>) -> Option<std.ffi.MutPtr<u8>> = "gtk_clipboard_wait_for_image";
+    fn clipboard_wait_is_image_available(cb: std.ffi.MutPtr<u8>) -> i32 = "gtk_clipboard_wait_is_image_available";
+    fn atom_intern(name: std.ffi.CStr, only_if_exists: i32) -> std.ffi.MutPtr<u8> = "gdk_atom_intern";
+
+    fn image_new_from_pixbuf(pb: std.ffi.MutPtr<u8>) -> std.ffi.MutPtr<u8> = "gtk_image_new_from_pixbuf";
+    fn overlay_new() -> std.ffi.MutPtr<u8> = "gtk_overlay_new";
+    fn overlay_add_overlay(ov: std.ffi.MutPtr<u8>, child: std.ffi.MutPtr<u8>) = "gtk_overlay_add_overlay";
+    fn overlay_set_overlay_pass_through(ov: std.ffi.MutPtr<u8>, child: std.ffi.MutPtr<u8>, pass: i32) = "gtk_overlay_set_overlay_pass_through";
+    fn separator_new(orient: i32) -> std.ffi.MutPtr<u8> = "gtk_separator_new";
+
+    fn menu_new() -> std.ffi.MutPtr<u8> = "gtk_menu_new";
+    fn menu_item_new_with_label(label: std.ffi.CStr) -> std.ffi.MutPtr<u8> = "gtk_menu_item_new_with_label";
+    fn separator_menu_item_new() -> std.ffi.MutPtr<u8> = "gtk_separator_menu_item_new";
+    fn menu_shell_append(shell: std.ffi.MutPtr<u8>, child: std.ffi.MutPtr<u8>) = "gtk_menu_shell_append";
+    fn menu_item_set_label(item: std.ffi.MutPtr<u8>, label: std.ffi.CStr) = "gtk_menu_item_set_label";
+
+    fn accel_group_new() -> std.ffi.MutPtr<u8> = "gtk_accel_group_new";
+
+    fn file_chooser_native_new(
+        title: std.ffi.CStr,
+        parent: std.ffi.MutPtr<u8>,
+        action: i32,
+        accept: std.ffi.CStr,
+        cancel: std.ffi.CStr,
+    ) -> std.ffi.MutPtr<u8> = "gtk_file_chooser_native_new";
+    fn native_dialog_run(dlg: std.ffi.MutPtr<u8>) -> i32 = "gtk_native_dialog_run";
+    fn native_dialog_destroy(dlg: std.ffi.MutPtr<u8>) = "gtk_native_dialog_destroy";
+    fn file_chooser_get_filename(dlg: std.ffi.MutPtr<u8>) -> std.ffi.CStr = "gtk_file_chooser_get_filename";
+}
+
+pub extern service Pixbuf {
+    fn from_file_at_scale(
+        path: std.ffi.CStr,
+        width: i32,
+        height: i32,
+        preserve_aspect: i32,
+        err: Option<std.ffi.MutPtr<u8>>,
+    ) -> Option<std.ffi.MutPtr<u8>> = "gdk_pixbuf_new_from_file_at_scale";
+    fn savev(
+        pb: std.ffi.MutPtr<u8>,
+        filename: std.ffi.CStr,
+        kind: std.ffi.CStr,
+        opt_keys: Option<std.ffi.Ptr<u64>>,
+        opt_vals: Option<std.ffi.Ptr<u64>>,
+        err: Option<std.ffi.MutPtr<u8>>,
+    ) -> i32 = "gdk_pixbuf_savev";
+}
+
+pub extern service GObj {
+    fn connect_raw(
+        inst: std.ffi.MutPtr<u8>,
+        sig: std.ffi.CStr,
+        cb: std.ffi.MutPtr<u8>,
+        data: Option<std.ffi.MutPtr<u8>>,
+        destroy: u64,
+        flags: i32,
+    ) -> u64 = "g_signal_connect_data";
+    fn set_property(obj: std.ffi.MutPtr<u8>, name: std.ffi.CStr, val: std.ffi.MutPtr<u8>) = "g_object_set_property";
+    fn get_property(obj: std.ffi.MutPtr<u8>, name: std.ffi.CStr, val: std.ffi.MutPtr<u8>) = "g_object_get_property";
+    fn unref(obj: std.ffi.MutPtr<u8>) = "g_object_unref";
+    fn value_init(val: std.ffi.MutPtr<u8>, gtype: u64) -> std.ffi.MutPtr<u8> = "g_value_init";
+    fn value_set_string(val: std.ffi.MutPtr<u8>, s: std.ffi.CStr) = "g_value_set_string";
+    fn value_set_object(val: std.ffi.MutPtr<u8>, o: std.ffi.MutPtr<u8>) = "g_value_set_object";
+    fn value_get_object(val: std.ffi.MutPtr<u8>) -> std.ffi.MutPtr<u8> = "g_value_get_object";
+    fn value_unset(val: std.ffi.MutPtr<u8>) = "g_value_unset";
+}
+
+pub extern service GLib {
+    fn async_queue_new() -> std.ffi.MutPtr<u8> = "g_async_queue_new";
+    fn async_queue_push(q: std.ffi.MutPtr<u8>, item: std.ffi.MutPtr<u8>) = "g_async_queue_push";
+    fn async_queue_try_pop(q: std.ffi.MutPtr<u8>) -> Option<std.ffi.MutPtr<u8>> = "g_async_queue_try_pop";
+    fn module_open(name: Option<std.ffi.Ptr<u8>>, flags: i32) -> std.ffi.MutPtr<u8> = "g_module_open";
+    fn module_symbol(m: std.ffi.MutPtr<u8>, name: std.ffi.CStr, mut out: u64) -> i32 = "g_module_symbol";
+    fn malloc0(n: u64) -> std.ffi.MutPtr<u8> = "g_malloc0";
+    fn free(p: std.ffi.MutPtr<u8>) = "g_free";
+}
+
+pub extern service AppInd {
+    fn new(id: std.ffi.CStr, icon: std.ffi.CStr, category: i32) -> std.ffi.MutPtr<u8> = "app_indicator_new";
+    fn set_status(ind: std.ffi.MutPtr<u8>, status: i32) = "app_indicator_set_status";
+    fn set_menu(ind: std.ffi.MutPtr<u8>, menu: std.ffi.MutPtr<u8>) = "app_indicator_set_menu";
+    fn set_title(ind: std.ffi.MutPtr<u8>, title: std.ffi.CStr) = "app_indicator_set_title";
+    fn set_secondary_activate_target(ind: std.ffi.MutPtr<u8>, widget: std.ffi.MutPtr<u8>) = "app_indicator_set_secondary_activate_target";
+}
+
+pub extern service Gst {
+    fn init(argc: Option<std.ffi.Ptr<i32>>, argv: Option<std.ffi.Ptr<u64>>) = "gst_init";
+    fn element_factory_make(factory: std.ffi.CStr, name: std.ffi.CStr) -> Option<std.ffi.MutPtr<u8>> = "gst_element_factory_make";
+    fn element_set_state(elem: std.ffi.MutPtr<u8>, state: i32) -> i32 = "gst_element_set_state";
+    fn element_get_bus(elem: std.ffi.MutPtr<u8>) -> Option<std.ffi.MutPtr<u8>> = "gst_element_get_bus";
+    fn bus_pop_filtered(bus: std.ffi.MutPtr<u8>, types: u32) -> Option<std.ffi.MutPtr<u8>> = "gst_bus_pop_filtered";
+    fn message_unref(msg: std.ffi.MutPtr<u8>) = "gst_message_unref";
+    fn object_unref(obj: std.ffi.MutPtr<u8>) = "gst_object_unref";
+}
+
+pub fn ptr_nonzero(p: std.ffi.MutPtr<u8>) -> bool {
+    std.ffi.MutPtr.raw(p) != 0
+}
+
+pub fn cstr_of(s: str) -> std.ffi.CStr needs { std.mem.Arena } {
+    std.ffi.CStr.from_str(s) catch {
+        std.Malformed { .. } => c"",
+    }
+}
+
+pub fn add_class(w: std.ffi.MutPtr<u8>, cls: std.ffi.CStr) needs { Gtk } {
+    let ctx = Gtk.widget_get_style_context(w)
+    if ptr_nonzero(ctx) {
+        Gtk.style_context_add_class(ctx, cls)
+    }
+}
+
+pub fn remove_class(w: std.ffi.MutPtr<u8>, cls: std.ffi.CStr) needs { Gtk } {
+    let ctx = Gtk.widget_get_style_context(w)
+    if ptr_nonzero(ctx) {
+        Gtk.style_context_remove_class(ctx, cls)
+    }
+}
+
+pub fn connect_click(btn: std.ffi.MutPtr<u8>, action_name: str, evq: std.ffi.MutPtr<u8>, fn_push: std.ffi.MutPtr<u8>) needs { Gtk, GObj } {
+    provide { std.mem.Arena } {
+        Gtk.widget_set_name(btn, cstr_of(action_name))
+    }
+    // G_CONNECT_SWAPPED (2) calls g_async_queue_push(evq, btn).
+    let _ = GObj.connect_raw(btn, c"clicked", fn_push, .Some(evq), 0, 2)
+}
+
+pub fn connect_activate(w: std.ffi.MutPtr<u8>, action_name: str, evq: std.ffi.MutPtr<u8>, fn_push: std.ffi.MutPtr<u8>) needs { Gtk, GObj } {
+    provide { std.mem.Arena } {
+        Gtk.widget_set_name(w, cstr_of(action_name))
+    }
+    let _ = GObj.connect_raw(w, c"activate", fn_push, .Some(evq), 0, 2)
+}
+
+pub fn gobj_set_str(obj: std.ffi.MutPtr<u8>, prop: std.ffi.CStr, val: str) needs { GObj, GLib } {
+    let gv = GLib.malloc0(24)
+    let _ = GObj.value_init(gv, G_TYPE_STRING)
+    provide { std.mem.Arena } {
+        GObj.value_set_string(gv, cstr_of(val))
+    }
+    GObj.set_property(obj, prop, gv)
+    GObj.value_unset(gv)
+    GLib.free(gv)
+}
+
+pub fn gobj_set_obj(obj: std.ffi.MutPtr<u8>, prop: std.ffi.CStr, target: std.ffi.MutPtr<u8>) needs { GObj, GLib } {
+    let gv = GLib.malloc0(24)
+    let _ = GObj.value_init(gv, G_TYPE_OBJECT)
+    GObj.value_set_object(gv, target)
+    GObj.set_property(obj, prop, gv)
+    GObj.value_unset(gv)
+    GLib.free(gv)
+}
+
+pub fn gobj_get_obj(obj: std.ffi.MutPtr<u8>, prop: std.ffi.CStr) -> std.ffi.MutPtr<u8> needs { GObj, GLib } {
+    let gv = GLib.malloc0(24)
+    let _ = GObj.value_init(gv, G_TYPE_OBJECT)
+    GObj.get_property(obj, prop, gv)
+    let res = GObj.value_get_object(gv)
+    GObj.value_unset(gv)
+    GLib.free(gv)
+    res
+}

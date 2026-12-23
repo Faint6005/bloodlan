@@ -1,0 +1,450 @@
+namespace lanmsg_gui
+
+// Dark Material 3 palette.
+pub fn app_css() -> str {
+    """
+window, .app-root {
+    background-color: #111013;
+    color: #e4e2e9;
+    font-family: system-ui, -apple-system, "Segoe UI", "Inter", sans-serif;
+}
+headerbar {
+    background-color: #19171c;
+    background-image: none;
+    border: none;
+    border-bottom: 1px solid #26222d;
+    border-radius: 0;
+    box-shadow: none;
+    color: #e4e2e9;
+    min-height: 40px;
+    padding: 0 8px;
+}
+headerbar .title {
+    font-weight: 700;
+    font-size: 14px;
+    color: #e4e2e9;
+}
+headerbar .subtitle {
+    font-size: 11px;
+    color: #bab6c3;
+}
+paned > separator {
+    background-color: #26222d;
+    min-width: 1px;
+}
+scrolledwindow, scrolledwindow > viewport, list {
+    border: none;
+    box-shadow: none;
+    background-color: transparent;
+}
+.sidebar {
+    background-color: #19171c;
+    padding: 10px 10px 10px 10px;
+}
+.sidebar-scroll {
+    background-color: #19171c;
+}
+.sidebar-footer {
+    background-color: #19171c;
+    padding-top: 8px;
+}
+.chip {
+    background-color: #23202a;
+    background-image: none;
+    color: #bab6c3;
+    border: none;
+    border-radius: 16px;
+    padding: 3px 11px;
+    font-size: 12px;
+    font-weight: 600;
+    min-height: 28px;
+    box-shadow: none;
+}
+.chip:hover {
+    background-color: #2f2a38;
+    color: #e4e2e9;
+}
+.chip-active {
+    background-color: #413659;
+    background-image: none;
+    color: #e3d8f8;
+    border: none;
+    border-radius: 16px;
+    padding: 3px 11px;
+    font-size: 12px;
+    font-weight: 700;
+    min-height: 28px;
+    box-shadow: none;
+}
+.peer-row {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    border-radius: 16px;
+    color: #e4e2e9;
+    padding: 8px 9px;
+    box-shadow: none;
+}
+.peer-row:hover {
+    background-color: #23202a;
+}
+.peer-row-active {
+    background-color: #3a3050;
+    background-image: none;
+    border: none;
+    border-radius: 16px;
+    color: #ffffff;
+    padding: 8px 9px;
+    box-shadow: none;
+}
+.avatar {
+    background-color: #432b73;
+    color: #e3d8f8;
+    border-radius: 999px;
+    font-size: 14px;
+    font-weight: 700;
+    min-width: 38px;
+    min-height: 38px;
+}
+.avatar-online-badge {
+    background-color: #38c976;
+    border: 2px solid #19171c;
+    border-radius: 999px;
+    min-width: 8px;
+    min-height: 8px;
+}
+.avatar-room {
+    background-color: #5b3b96;
+    color: #f3ecff;
+    border-radius: 12px;
+    font-size: 14px;
+    font-weight: 700;
+    min-width: 38px;
+    min-height: 38px;
+}
+.avatar-sm {
+    background-color: #312c3b;
+    color: #e3d8f8;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 700;
+    min-width: 28px;
+    min-height: 28px;
+}
+.peer-name {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: #e4e2e9;
+}
+.peer-preview {
+    font-size: 11.5px;
+    color: #a49fb0;
+}
+.peer-preview-active {
+    font-size: 11.5px;
+    color: #d6ccf0;
+}
+.peer-time {
+    font-size: 10.5px;
+    color: #8f899c;
+}
+.chat-header {
+    background-color: #19171c;
+    border-bottom: 1px solid #26222d;
+    padding: 8px 14px;
+}
+.chat-title {
+    font-size: 15px;
+    font-weight: 700;
+    color: #e4e2e9;
+}
+.chat-subtitle {
+    font-size: 11.5px;
+    color: #a49fb0;
+}
+.call-banner {
+    background-color: #432b73;
+    border-bottom: 1px solid #5e3ea3;
+    padding: 8px 14px;
+}
+.call-label {
+    color: #e3d8f8;
+    font-weight: 600;
+    font-size: 13px;
+}
+.attach-bar {
+    background-color: #1e1b24;
+    border-top: 1px solid #2e2938;
+    padding: 8px 14px;
+}
+.attach-label {
+    color: #e3d8f8;
+    font-size: 12.5px;
+    font-weight: 600;
+}
+.msg-scroll, .msg-list {
+    background-color: #111013;
+}
+.msg-list {
+    padding: 12px 18px 8px 18px;
+}
+.bubble-in {
+    background-color: #201e25;
+    border: none;
+    border-radius: 18px 18px 18px 3px;
+    padding: 7px 11px;
+}
+.bubble-in-mid {
+    background-color: #201e25;
+    border: none;
+    border-radius: 4px 18px 18px 4px;
+    padding: 7px 11px;
+}
+.bubble-in-last {
+    background-color: #201e25;
+    border: none;
+    border-radius: 4px 18px 18px 3px;
+    padding: 7px 11px;
+}
+.bubble-out {
+    background-color: #432b73;
+    border: none;
+    border-radius: 18px 18px 3px 18px;
+    padding: 7px 11px;
+}
+.bubble-out-mid {
+    background-color: #432b73;
+    border: none;
+    border-radius: 18px 4px 4px 18px;
+    padding: 7px 11px;
+}
+.bubble-out-last {
+    background-color: #432b73;
+    border: none;
+    border-radius: 18px 4px 3px 18px;
+    padding: 7px 11px;
+}
+.bubble-file {
+    background-color: #5b284b;
+    border: none;
+    border-radius: 18px;
+    padding: 10px 14px;
+}
+.bubble-voice {
+    background-color: #432b73;
+    border: none;
+    border-radius: 22px;
+    padding: 8px 12px;
+}
+.bubble-image {
+    background-color: #201e25;
+    border: none;
+    border-radius: 16px;
+    padding: 4px;
+}
+.msg-sender {
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #bfa6f2;
+}
+.msg-text {
+    font-size: 15px;
+    color: #e4e2e9;
+}
+.msg-text-out {
+    font-size: 15px;
+    color: #f4eeff;
+}
+.msg-meta {
+    font-size: 10.5px;
+    color: #b7b0c7;
+}
+.voice-wave {
+    font-family: monospace;
+    font-size: 12px;
+    color: #e3d8f8;
+    letter-spacing: 1px;
+}
+.composer-wrap {
+    background-color: #111013;
+    padding: 8px 14px 12px 14px;
+}
+.composer-pill {
+    background-color: #201e25;
+    border: 1px solid #302b3a;
+    border-radius: 24px;
+    padding: 2px 6px;
+    min-height: 44px;
+}
+entry {
+    background-color: #201e25;
+    background-image: none;
+    color: #e4e2e9;
+    border: 1px solid #302b3a;
+    border-radius: 16px;
+    padding: 6px 10px;
+    font-size: 13.5px;
+    caret-color: #bfa6f2;
+    box-shadow: none;
+}
+.composer-entry {
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+    padding: 6px 8px;
+    font-size: 14.5px;
+}
+entry:focus {
+    border-color: #bfa6f2;
+}
+.composer-entry:focus {
+    border: none;
+    box-shadow: none;
+}
+button {
+    background-color: #2a2631;
+    background-image: none;
+    color: #e4e2e9;
+    border: none;
+    border-radius: 16px;
+    padding: 5px 11px;
+    box-shadow: none;
+    text-shadow: none;
+}
+button:hover {
+    background-color: #36313f;
+}
+button.icon-btn {
+    background-color: transparent;
+    color: #c8c3d4;
+    border-radius: 999px;
+    padding: 6px;
+    min-width: 34px;
+    min-height: 34px;
+}
+button.icon-btn:hover {
+    background-color: #312c3b;
+    color: #ffffff;
+}
+button.hdr-icon {
+    background-color: transparent;
+    color: #c8c3d4;
+    border-radius: 999px;
+    padding: 4px;
+    min-width: 30px;
+    min-height: 30px;
+}
+button.hdr-icon:hover {
+    background-color: #2f2a38;
+    color: #ffffff;
+}
+button.copy-icon {
+    background-color: transparent;
+    color: rgba(235, 230, 248, 0.45);
+    border-radius: 999px;
+    padding: 0;
+    margin: 0;
+    min-width: 14px;
+    min-height: 14px;
+}
+button.copy-icon:hover {
+    background-color: rgba(255, 255, 255, 0.14);
+    color: #ffffff;
+}
+button.attach-send {
+    background-color: #bfa6f2;
+    color: #1c1038;
+    border-radius: 16px;
+    padding: 5px 14px;
+    font-size: 12.5px;
+    font-weight: 700;
+    min-height: 30px;
+}
+button.attach-send:hover {
+    background-color: #d2bff7;
+}
+button.call-circle {
+    background-color: #1d6b47;
+    color: #e8fff3;
+    border-radius: 999px;
+    padding: 6px;
+    min-width: 34px;
+    min-height: 34px;
+}
+button.call-circle:hover {
+    background-color: #25875a;
+}
+button.send-btn {
+    background-color: #bfa6f2;
+    color: #1c1038;
+    border-radius: 999px;
+    padding: 8px;
+    min-width: 44px;
+    min-height: 44px;
+    font-weight: 700;
+}
+button.send-btn:hover {
+    background-color: #d2bff7;
+}
+button.subtle-btn {
+    background-color: #2a2631;
+    color: #e4e2e9;
+    border-radius: 16px;
+    padding: 6px 12px;
+    font-size: 12.5px;
+    font-weight: 600;
+}
+button.subtle-btn:hover {
+    background-color: #393345;
+}
+button.mic-recording {
+    background-color: #9e2228;
+    color: #ffffff;
+    border-radius: 999px;
+    padding: 6px 10px;
+    min-height: 34px;
+    font-weight: 600;
+}
+button.accept {
+    background-color: #1d6b47;
+    color: #e8fff3;
+    border-radius: 16px;
+    padding: 6px 12px;
+    font-weight: 600;
+}
+button.danger {
+    background-color: #9e2228;
+    color: #ffecec;
+    border-radius: 16px;
+    padding: 6px 12px;
+    font-weight: 600;
+}
+button.media-btn {
+    background-color: rgba(255, 255, 255, 0.14);
+    color: #f4eeff;
+    border-radius: 14px;
+    padding: 4px 10px;
+    font-size: 12px;
+}
+.toast {
+    background-color: #2d2738;
+    color: #e3d8f8;
+    border-radius: 12px;
+    padding: 4px 10px;
+    font-size: 11.5px;
+    font-weight: 600;
+}
+.toast-err {
+    background-color: #5c1b20;
+    color: #ffdede;
+    border-radius: 12px;
+    padding: 4px 10px;
+    font-size: 11.5px;
+    font-weight: 600;
+}
+.empty-hint {
+    color: #a49fb0;
+    font-size: 13.5px;
+}
+"""
+}

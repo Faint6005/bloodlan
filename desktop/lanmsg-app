@@ -1,0 +1,286 @@
+#!/usr/bin/env python3
+"""Native GTK3 + System Tray desktop shell for the Blood `lanmsg` daemon.
+
+Follows desktop-gtk / GNOME HIG rules:
+- Native HeaderBar with live subtitle and accessible labels
+- Window geometry persistence
+- Keyboard shortcuts (Ctrl+Q quit, Ctrl+O files, Esc hide to tray)
+- Hides to the right-hand taskbar tray icon on close (just like Hex)
+"""
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import urllib.request
+from pathlib import Path
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("AyatanaAppIndicator3", "0.1")
+gi.require_version("WebKit2", "4.1")
+from gi.repository import AyatanaAppIndicator3, Gdk, GLib, Gtk, WebKit2
+
+HTTP_PORT = int(os.environ.get("LANMSG_HTTP_PORT", "45890"))
+BASE_URL = f"http://127.0.0.1:{HTTP_PORT}"
+DATA_DIR = Path.home() / ".local/share/lanmsg"
+STATE_FILE = DATA_DIR / "window.json"
+ICON_PATH = Path.home() / ".local/share/icons/hicolor/scalable/apps/lanmsg.svg"
+LOCAL_ICON = Path(__file__).resolve().parent / "lanmsg.svg"
+DAEMON_BIN = (
+    str(Path.home() / ".local/bin/lanmsg")
+    if (Path.home() / ".local/bin/lanmsg").is_file()
+    else str(Path(__file__).resolve().parent.parent / "lanmsg")
+)
+
+
+def api_get(path: str):
+    with urllib.request.urlopen(f"{BASE_URL}{path}", timeout=0.8) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def api_post(path: str, payload: dict):
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        f"{BASE_URL}{path}",
+        data=data,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=5.0) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def ensure_daemon():
+    try:
+        api_get("/api/status")
+        return
+    except Exception:
+        pass
+    subprocess.Popen(
+        [DAEMON_BIN, "start", "--http-port", str(HTTP_PORT)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+def load_window_size() -> tuple[int, int]:
+    try:
+        data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        w = max(700, int(data.get("width", 980)))
+        h = max(480, int(data.get("height", 680)))
+        return w, h
+    except Exception:
+        return 980, 680
+
+
+def save_window_size(w: int, h: int):
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        STATE_FILE.write_text(json.dumps({"width": w, "height": h}), encoding="utf-8")
+    except Exception:
+        pass
+
+
+class LanmsgApp:
+    def __init__(self, start_hidden: bool = False):
+        self.quitting = False
+        icon_file = str(ICON_PATH if ICON_PATH.is_file() else LOCAL_ICON)
+
+        self.window = Gtk.Window()
+        w, h = load_window_size()
+        self.window.set_default_size(w, h)
+        self.window.set_size_request(680, 460)
+        self.window.set_position(Gtk.WindowPosition.CENTER)
+        self.window.get_accessible().set_name("lanmsg messenger window")
+        if Path(icon_file).is_file():
+            self.window.set_icon_from_file(icon_file)
+
+        # Native GTK3 HeaderBar (follows desktop-gtk / GNOME HIG).
+        self.header = Gtk.HeaderBar()
+        self.header.set_show_close_button(True)
+        self.header.set_title("lanmsg")
+        self.header.set_subtitle("Starting...")
+        btn_files = Gtk.Button.new_from_icon_name("folder-open-symbolic", Gtk.IconSize.BUTTON)
+        btn_files.set_tooltip_text("Open received files (Ctrl+O)")
+        btn_files.get_accessible().set_name("Open received files")
+        btn_files.connect("clicked", self.on_open_files)
+        self.header.pack_end(btn_files)
+        self.window.set_titlebar(self.header)
+
+        # Close button hides to tray instead of quitting (keeps running like Hex).
+        self.window.connect("delete-event", self.on_delete)
+        self.window.connect("key-press-event", self.on_key_press)
+        self.window.connect("configure-event", self.on_configure)
+
+        ucm = WebKit2.UserContentManager()
+        ucm.register_script_message_handler("pickFile")
+        ucm.connect("script-message-received::pickFile", self.on_pick_file)
+
+        self.webview = WebKit2.WebView.new_with_user_content_manager(ucm)
+        settings = self.webview.get_settings()
+        settings.set_enable_developer_extras(False)
+        settings.set_media_playback_requires_user_gesture(False)
+        self.window.add(self.webview)
+
+        self.indicator = AyatanaAppIndicator3.Indicator.new(
+            "lanmsg",
+            icon_file if Path(icon_file).is_file() else "network-wireless-symbolic",
+            AyatanaAppIndicator3.IndicatorCategory.COMMUNICATIONS,
+        )
+        self.indicator.set_status(AyatanaAppIndicator3.IndicatorStatus.ACTIVE)
+        self.indicator.set_title("lanmsg")
+
+        self.menu = Gtk.Menu()
+        self.item_open = Gtk.MenuItem(label="Open lanmsg")
+        self.item_open.connect("activate", lambda *_: self.show_window())
+        self.menu.append(self.item_open)
+
+        self.item_status = Gtk.MenuItem(label="Starting...")
+        self.item_status.set_sensitive(False)
+        self.menu.append(self.item_status)
+
+        self.item_files = Gtk.MenuItem(label="Open received files")
+        self.item_files.connect("activate", self.on_open_files)
+        self.menu.append(self.item_files)
+
+        self.menu.append(Gtk.SeparatorMenuItem())
+
+        self.item_quit = Gtk.MenuItem(label="Quit lanmsg")
+        self.item_quit.connect("activate", self.on_quit)
+        self.menu.append(self.item_quit)
+
+        self.menu.show_all()
+        self.indicator.set_menu(self.menu)
+        self.indicator.set_secondary_activate_target(self.item_open)
+
+        ensure_daemon()
+        GLib.timeout_add(250, self.load_when_ready)
+        GLib.timeout_add_seconds(3, self.update_status)
+
+        if not start_hidden:
+            self.window.show_all()
+
+    def load_when_ready(self):
+        try:
+            api_get("/api/status")
+            self.webview.load_uri(f"{BASE_URL}/")
+            self.update_status()
+            return False
+        except Exception:
+            return True
+
+    def update_status(self):
+        if self.quitting:
+            return False
+        try:
+            st = api_get("/api/status")
+            n = st.get("online_peers", 0)
+            label = f"{n} device online" if n == 1 else f"{n} devices online"
+            self.item_status.set_label(label)
+            self.header.set_subtitle(label)
+        except Exception:
+            self.item_status.set_label("Offline (restarting)")
+            self.header.set_subtitle("Reconnecting...")
+        return True
+
+    def show_window(self):
+        self.window.show_all()
+        self.window.present()
+
+    def on_configure(self, win, _event):
+        if win.get_visible():
+            w, h = win.get_size()
+            save_window_size(w, h)
+        return False
+
+    def on_key_press(self, _win, event):
+        ctrl = bool(event.state & Gdk.ModifierType.CONTROL_MASK)
+        if ctrl and event.keyval in (Gdk.KEY_q, Gdk.KEY_Q):
+            self.on_quit()
+            return True
+        if ctrl and event.keyval in (Gdk.KEY_o, Gdk.KEY_O):
+            self.on_open_files()
+            return True
+        if event.keyval == Gdk.KEY_Escape:
+            self.window.hide()
+            return True
+        return False
+
+    def on_delete(self, *_args):
+        if self.quitting:
+            return False
+        self.window.hide()
+        return True
+
+    def on_open_files(self, *_args):
+        try:
+            api_post("/api/open-file", {"name": ""})
+        except Exception:
+            fdir = DATA_DIR / "files"
+            fdir.mkdir(parents=True, exist_ok=True)
+            subprocess.Popen(["xdg-open", str(fdir)])
+
+    def on_pick_file(self, _ucm, msg):
+        target = msg.get_js_value().to_string() or "all"
+        dialog = Gtk.FileChooserDialog(
+            title="Send image, video, audio, or file",
+            parent=self.window,
+            action=Gtk.FileChooserAction.OPEN,
+        )
+        dialog.add_buttons(
+            Gtk.STOCK_CANCEL,
+            Gtk.ResponseType.CANCEL,
+            "Send",
+            Gtk.ResponseType.OK,
+        )
+        dialog.set_default_response(Gtk.ResponseType.OK)
+        resp = dialog.run()
+        chosen = dialog.get_filename()
+        dialog.destroy()
+        if resp == Gtk.ResponseType.OK and chosen:
+            try:
+                api_post("/api/send-file", {"to": target, "path": chosen})
+                self.webview.evaluate_javascript(
+                    "if (typeof refresh==='function') refresh();",
+                    -1,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            except Exception as exc:
+                err_dlg = Gtk.MessageDialog(
+                    transient_for=self.window,
+                    flags=0,
+                    message_type=Gtk.MessageType.ERROR,
+                    buttons=Gtk.ButtonsType.OK,
+                    text=f"Could not send file: {exc}",
+                )
+                err_dlg.run()
+                err_dlg.destroy()
+
+    def on_quit(self, *_args):
+        self.quitting = True
+        w, h = self.window.get_size()
+        save_window_size(w, h)
+        try:
+            api_post("/api/stop", {})
+        except Exception:
+            pass
+        Gtk.main_quit()
+
+
+def main():
+    start_hidden = "--start-hidden" in sys.argv
+    app = LanmsgApp(start_hidden=start_hidden)
+    signal.signal(signal.SIGTERM, lambda *_: GLib.idle_add(app.on_quit))
+    signal.signal(signal.SIGINT, lambda *_: GLib.idle_add(app.on_quit))
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

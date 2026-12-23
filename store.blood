@@ -1,0 +1,298 @@
+namespace lanmsg
+
+pub struct PeerInfo {
+    pub id: str,
+    pub name: str,
+    pub ip: str,
+    pub tcp_port: u16,
+    pub last_seen_ms: i64,
+    pub manual: bool,
+}
+
+pub struct NodeIdentity {
+    pub id: str,
+    pub name: str,
+}
+
+pub struct CallState {
+    pub phase: str,
+    pub call_id: str,
+    pub peer_id: str,
+    pub peer_name: str,
+    pub peer_ip: str,
+    pub peer_tcp_port: u16,
+    pub peer_audio_port: u16,
+    pub tx_seq: u32,
+    pub rx_packets: u64,
+    pub tx_packets: u64,
+}
+
+pub fn idle_call_state() -> CallState {
+    CallState {
+        phase: "idle",
+        call_id: "",
+        peer_id: "",
+        peer_name: "",
+        peer_ip: "",
+        peer_tcp_port: 0,
+        peer_audio_port: 0,
+        tx_seq: 0,
+        rx_packets: 0,
+        tx_packets: 0,
+    }
+}
+
+pub fn encode_call_json(cs: CallState, local_audio_port: u16) -> str {
+    let ph = json_escape(cs.phase)
+    let cid = json_escape(cs.call_id)
+    let pid = json_escape(cs.peer_id)
+    let pn = json_escape(cs.peer_name)
+    let pip = json_escape(cs.peer_ip)
+    "{\"phase\":\"$ph\",\"call_id\":\"$cid\",\"peer_id\":\"$pid\",\"peer_name\":\"$pn\",\"peer_ip\":\"$pip\",\"peer_audio_port\":${cs.peer_audio_port},\"local_audio_port\":$local_audio_port,\"tx_packets\":${cs.tx_packets},\"rx_packets\":${cs.rx_packets}}"
+}
+
+pub struct AppState {
+    pub identity: NodeIdentity,
+    pub data_dir: str,
+    pub tcp_port: u16,
+    pub http_port: u16,
+    pub mcast_port: u16,
+    pub audio_port: u16,
+    pub peers: Vec<PeerInfo>,
+    pub messages: Vec<ChatMessage>,
+    pub call: CallState,
+    pub next_seq: u64,
+    pub msg_counter: u64,
+    pub notify_enabled: bool,
+}
+
+pub fn encode_peer_json(p: PeerInfo, now: i64) -> str {
+    let id = json_escape(p.id)
+    let name = json_escape(p.name)
+    let ip = json_escape(p.ip)
+    let online = p.manual || (now - p.last_seen_ms <= PEER_TIMEOUT_MS)
+    let on_b = if online { "true" } else { "false" }
+    let man_b = if p.manual { "true" } else { "false" }
+    "{\"id\":\"$id\",\"name\":\"$name\",\"ip\":\"$ip\",\"tcp_port\":${p.tcp_port},\"last_seen_ms\":${p.last_seen_ms},\"online\":$on_b,\"manual\":$man_b}"
+}
+
+pub fn AppState.upsert_peer(
+    mut st: AppState,
+    id: str,
+    name: str,
+    ip: str,
+    tcp_port: u16,
+    seen_ms: i64,
+    manual: bool,
+) {
+    if id == st.identity.id {
+        return
+    }
+    for i in 0u64..st.peers.len() {
+        let same_id = !id.is_empty() && st.peers[i].id == id
+        let same_ep = st.peers[i].ip == ip && st.peers[i].tcp_port == tcp_port
+        if same_id || same_ep {
+            if !id.is_empty() {
+                st.peers[i].id = id.clone()
+            }
+            if !name.is_empty() {
+                st.peers[i].name = name.clone()
+            }
+            st.peers[i].ip = ip.clone()
+            st.peers[i].tcp_port = tcp_port
+            st.peers[i].last_seen_ms = seen_ms
+            if manual {
+                st.peers[i].manual = true
+            }
+            return
+        }
+    }
+    st.peers.push(PeerInfo {
+        id: id.clone(),
+        name: if name.is_empty() { "$ip:$tcp_port" } else { name.clone() },
+        ip: ip.clone(),
+        tcp_port: tcp_port,
+        last_seen_ms: seen_ms,
+        manual: manual,
+    })
+}
+
+pub fn AppState.prune_expired_peers(mut st: AppState, now: i64) {
+    let kept: Vec<PeerInfo> = []
+    for p in st.peers {
+        if p.manual || (now - p.last_seen_ms <= PEER_TIMEOUT_MS * 2) {
+            kept.push(p.clone())
+        }
+    }
+    st.peers = move kept
+}
+
+pub fn AppState.has_message_id(st: AppState, msg_id: str) -> bool {
+    for m in st.messages {
+        if m.id == msg_id {
+            return true
+        }
+    }
+    false
+}
+
+pub fn AppState.add_message(mut st: AppState, move msg: ChatMessage) -> u64 {
+    let seq = st.next_seq
+    st.next_seq += 1
+    let rec = ChatMessage {
+        seq: seq,
+        id: msg.id,
+        from_id: msg.from_id,
+        from_name: msg.from_name,
+        to_id: msg.to_id,
+        kind: msg.kind,
+        text: msg.text,
+        file_name: msg.file_name,
+        stored_name: msg.stored_name,
+        file_size: msg.file_size,
+        mime: msg.mime,
+        ts: msg.ts,
+        outgoing: msg.outgoing,
+        acked: msg.acked,
+    }
+    st.messages.push(move rec)
+    // Keep last 500 messages in RAM.
+    if st.messages.len() > 500 {
+        let keep: Vec<ChatMessage> = []
+        let start = st.messages.len() - 500
+        for i in start..st.messages.len() {
+            keep.push(st.messages[i].clone())
+        }
+        st.messages = move keep
+    }
+    seq
+}
+
+pub fn AppState.mark_acked(mut st: AppState, msg_id: str) {
+    for i in 0u64..st.messages.len() {
+        if st.messages[i].id == msg_id {
+            st.messages[i].acked = true
+        }
+    }
+}
+
+pub fn AppState.next_msg_id(mut st: AppState, ts: i64) -> str {
+    st.msg_counter += 1
+    "${st.identity.id}-${ts}-${st.msg_counter}"
+}
+
+pub fn default_data_dir() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "."
+    std.path.join(home, ".local/share/lanmsg")
+}
+
+pub fn load_or_create_identity(
+    data_dir: str,
+    override_name: Option<str>,
+) -> NodeIdentity needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let _ = try std.sys.Fs.make_dir_all(data_dir)
+    let id_path = std.path.join(data_dir, "identity.json")
+    let host = (try std.sys.Env.hostname()).ok() ?? "device"
+    let fallback_name = if override_name is .Some(n) {
+        if n.is_empty() { host.clone() } else { n.clone() }
+    } else {
+        host.clone()
+    }
+    if (try std.sys.Fs.exists(id_path)).ok() == .Some(true) {
+        if (try std.sys.Fs.read_text(id_path)).ok() is .Some(raw) {
+            if (try std.json.Value.parse(raw)).ok() is .Some(val) {
+                let id = json_str_field(val, "id")
+                let saved_name = json_str_field(val, "name")
+                if !id.is_empty() {
+                    let final_name = if override_name is .Some(on) {
+                        if on.is_empty() { saved_name.clone() } else { on.clone() }
+                    } else if !saved_name.is_empty() {
+                        saved_name
+                    } else {
+                        fallback_name.clone()
+                    }
+                    let ident = NodeIdentity { id: move id, name: move final_name }
+                    save_identity(data_dir, ident)
+                    return ident
+                }
+            }
+        }
+    }
+    let id = make_node_id(fallback_name, std.sys.Clock.now())
+    let ident = NodeIdentity { id: move id, name: move fallback_name }
+    save_identity(data_dir, ident)
+    ident
+}
+
+pub fn save_identity(data_dir: str, ident: NodeIdentity) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.make_dir_all(data_dir)
+    let id_path = std.path.join(data_dir, "identity.json")
+    let id_esc = json_escape(ident.id)
+    let nm_esc = json_escape(ident.name)
+    let body = "{\"id\":\"$id_esc\",\"name\":\"$nm_esc\"}\n"
+    let _ = try std.sys.write_text(id_path, body)
+}
+
+pub fn files_dir(data_dir: str) -> str {
+    std.path.join(data_dir, "files")
+}
+
+pub fn load_history(data_dir: str) -> (Vec<ChatMessage>, u64) needs { std.sys.Fs } {
+    let path = std.path.join(data_dir, "messages.jsonl")
+    let raw = (try std.sys.Fs.read_text(path)).ok()
+    let .Some(txt) = raw else { return ([], 1) }
+    let out: Vec<ChatMessage> = []
+    let max_seq: u64 = 0
+    for line in txt.lines() {
+        let t = line.trim()
+        if t.is_empty() {
+            continue
+        }
+        if (try decode_msg_record(t)).ok() is .Some(m) {
+            if m.seq > max_seq {
+                max_seq = m.seq
+            }
+            out.push(move m)
+        }
+    }
+    if out.len() > 500 {
+        let trimmed: Vec<ChatMessage> = []
+        let start = out.len() - 500
+        for i in start..out.len() {
+            trimmed.push(out[i].clone())
+        }
+        return (trimmed, max_seq + 1)
+    }
+    (out, max_seq + 1)
+}
+
+pub fn save_history(data_dir: str, messages: [ChatMessage]) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.make_dir_all(data_dir)
+    let path = std.path.join(data_dir, "messages.jsonl")
+    let buf = std.bytes.Bytes.new()
+    for m in messages {
+        buf.push_str(encode_msg_record(m))
+        buf.push_byte('\n')
+    }
+    let text = buf.to_str() ?? ""
+    let _ = try std.sys.write_text(path, text)
+}
+
+pub fn find_peer_by_id(peers: [PeerInfo], id: str) -> Option<PeerInfo> {
+    for p in peers {
+        if p.id == id {
+            return .Some(p.clone())
+        }
+    }
+    .None
+}
+
+pub fn online_peer_count(peers: [PeerInfo], now: i64) -> u64 {
+    let c: u64 = 0
+    for p in peers {
+        if p.manual || (now - p.last_seen_ms <= PEER_TIMEOUT_MS) {
+            c += 1
+        }
+    }
+    c
+}

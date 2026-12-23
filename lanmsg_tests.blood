@@ -1,0 +1,162 @@
+namespace lanmsg
+
+test "ipv4 parse and format roundtrip" {
+    let ip = parse_ipv4("192.168.1.42")?
+    assert ipv4_to_str(ip) == "192.168.1.42"
+    assert (try parse_ipv4("999.0.0.1")).is_err()
+    assert (try parse_ipv4("1.2.3")).is_err()
+}
+
+test "hello msg ack wire codec roundtrip" {
+    let h = HelloPacket { id: "abc123", name: "Alice \"PC\"", tcp_port: 45889, ts: 1000 }
+    let enc_h = encode_hello(h)
+    let dec_h = decode_wire_packet(enc_h)?
+    assert dec_h is .Hello { pkt: _ }
+    if dec_h is .Hello { pkt } {
+        assert pkt.id == "abc123"
+        assert pkt.name == "Alice \"PC\""
+        assert pkt.tcp_port == 45889
+    }
+
+    let m = ChatMessage {
+        seq: 1,
+        id: "m1",
+        from_id: "abc123",
+        from_name: "Alice",
+        to_id: "all",
+        kind: "text",
+        text: "hello\nworld",
+        file_name: "",
+        stored_name: "",
+        file_size: 0,
+        mime: "",
+        ts: 2000,
+        outgoing: false,
+        acked: false,
+    }
+    let enc_m = encode_msg_wire(m)
+    let dec_m = decode_wire_packet(enc_m)?
+    if dec_m is .Msg { msg } {
+        assert msg.id == "m1"
+        assert msg.text == "hello\nworld"
+        assert msg.to_id == "all"
+    } else {
+        assert false
+    }
+
+    let enc_a = encode_ack(AckPacket { msg_id: "m1", from_id: "bob" })
+    let dec_a = decode_wire_packet(enc_a)?
+    if dec_a is .Ack { pkt } {
+        assert pkt.msg_id == "m1"
+        assert pkt.from_id == "bob"
+    } else {
+        assert false
+    }
+
+    let fhdr = FileHeader {
+        id: "f1",
+        from_id: "alice",
+        from_name: "Alice",
+        to_id: "bob",
+        kind: "image",
+        file_name: "photo.png",
+        file_size: 1234,
+        mime: "image/png",
+        ts: 5000,
+    }
+    let dec_f = decode_wire_packet(encode_file_header(fhdr))?
+    if dec_f is .File { hdr } {
+        assert hdr.file_name == "photo.png"
+        assert hdr.file_size == 1234
+        assert hdr.kind == "image"
+    } else {
+        assert false
+    }
+}
+
+test "http request parser and url_decode" {
+    let raw = "GET /api/messages?peer=alice+1&since=3 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+    let req = parse_http_request(raw)?
+    assert req.method == "GET"
+    assert req.path == "/api/messages"
+    assert query_param(req.query, "peer") == .Some("alice 1")
+    assert query_param(req.query, "since") == .Some("3")
+    assert url_decode("hi%20there%21") == "hi there!"
+}
+
+test "peer table upsert and expiry" {
+    let st = AppState {
+        identity: NodeIdentity { id: "me", name: "Me" },
+        data_dir: ".",
+        tcp_port: 45889,
+        http_port: 45890,
+        mcast_port: 45888,
+        audio_port: 45891,
+        peers: [],
+        messages: [],
+        call: idle_call_state(),
+        next_seq: 1,
+        msg_counter: 0,
+        notify_enabled: false,
+    }
+    st.upsert_peer("me", "Self", "127.0.0.1", 45889, 1000, false)
+    assert st.peers.is_empty()
+    st.upsert_peer("p1", "Phone", "192.168.1.20", 45889, 1000, false)
+    assert st.peers.len() == 1
+    assert online_peer_count(st.peers.view_of(), 5000) == 1
+    assert online_peer_count(st.peers.view_of(), 50000) == 0
+    st.prune_expired_peers(50000)
+    assert st.peers.is_empty()
+}
+
+test "voice packet LVO1 roundtrip and call signal codec" {
+    let pcm: Vec<u8> = [1, 2, 3, 4, 250, 251]
+    let pkt = encode_voice_packet(42, pcm.view_of())
+    assert pkt.len() == 14
+    let dec = decode_voice_pcm(pkt.view_of())
+    assert dec.is_some()
+    if dec is .Some((seq, out_pcm)) {
+        assert seq == 42
+        assert out_pcm.len() == 6
+        assert out_pcm[0] == 1 && out_pcm[5] == 251
+    }
+
+    let sig = CallSignal {
+        kind: "call_offer",
+        call_id: "c1",
+        from_id: "alice",
+        from_name: "Alice",
+        from_ip: "192.168.1.10",
+        from_tcp_port: 45889,
+        audio_port: 45891,
+        ts: 1234,
+    }
+    let dec_s = decode_wire_packet(encode_call_signal(sig))?
+    if dec_s is .Call { sig: s } {
+        assert s.kind == "call_offer"
+        assert s.call_id == "c1"
+        assert s.audio_port == 45891
+    } else {
+        assert false
+    }
+
+    let fhdr = FileHeader {
+        id: "f1",
+        from_id: "alice",
+        from_name: "Alice",
+        to_id: "bob",
+        kind: "image",
+        file_name: "photo.png",
+        file_size: 1234,
+        mime: "image/png",
+        ts: 5000,
+    }
+    let dec_f = decode_wire_packet(encode_file_header(fhdr))?
+    if dec_f is .File { hdr } {
+        assert hdr.file_name == "photo.png"
+        assert hdr.file_size == 1234
+        assert hdr.kind == "image"
+    } else {
+        assert false
+    }
+}

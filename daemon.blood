@@ -1,0 +1,1197 @@
+namespace lanmsg
+
+@overflow(wrap)
+priv fn wrap_inc_u32(n: u32) -> u32 {
+    n + 1
+}
+
+pub struct DaemonConfig {
+    pub data_dir: str,
+    pub name: Option<str>,
+    pub tcp_port: u16,
+    pub http_port: u16,
+    pub mcast_port: u16,
+    pub audio_port: u16,
+    pub bind_audio_udp: bool,
+    pub http_bind: str,
+    pub notify: bool,
+    pub initial_peers: Vec<str>,
+}
+
+priv fn notify_desktop(from_name: str, text: str) needs { std.sys.Process } {
+    let preview = if text.len() > 140 {
+        let end = text.floor_char_boundary(140)
+        let v: view str = text[0..end]
+        "${v.to_owned()}..."
+    } else {
+        text.clone()
+    }
+    let cmd = std.sys.Command {
+        program: "notify-send",
+        args: ["-a", "lanmsg", "lanmsg · $from_name", move preview],
+        cwd: "",
+        stdout: .Null,
+        stderr: .Null,
+        timeout_ns: 3_000_000_000,
+    }
+    let _ = try std.sys.run_bytes(cmd, 1024)
+}
+
+priv fn read_socket_all(fd: std.os.Fd, max_bytes: u64) -> str needs { std.sys.Clock, std.sys.Net } {
+    let buf = std.bytes.Bytes.new()
+    let tries: u64 = 0
+    while buf.len() < max_bytes && tries < 25 {
+        let got = std.sys.Net.recv(fd, mut buf) catch {
+            std.sys.IoError { kind, .. } => {
+                if kind == .WouldBlock {
+                    if !buf.is_empty() {
+                        break
+                    }
+                    tries += 1
+                    std.sys.Clock.sleep(std.time.millis(10))
+                    continue
+                }
+                break
+            },
+        }
+        if got == 0 {
+            break
+        }
+        let s_now = bytes_to_str_lossy(buf.view_of())
+        if s_now.contains("\n") {
+            // For HTTP requests wait until blank line if Content-Length has body left.
+            let is_http = s_now.starts_with("GET ") || s_now.starts_with("POST ") || s_now.starts_with("OPTIONS ")
+            if !is_http {
+                break
+            }
+            if s_now.contains("\r\n\r\n") || s_now.contains("\n\n") {
+                if s_now.starts_with("GET ") {
+                    break
+                }
+                let cl_pos = (try lower_ascii(s_now).find("content-length:")).ok()
+                let hdr_pos = (try s_now.find("\r\n\r\n")).ok()
+                let sep_len: u64 = 4
+                let hpos = match hdr_pos {
+                    .Some(p) => p,
+                    .None => {
+                        sep_len = 2
+                        ((try s_now.find("\n\n")).ok()) ?? 0
+                    },
+                }
+                if cl_pos is .Some(cp) {
+                    let after_v: view str = s_now[(cp + 15)..s_now.len()]
+                    let after = after_v.to_owned()
+                    let nl = (try after.find("\n")).ok() ?? after.len()
+                    let num_v: view str = after[0..nl]
+                    let expected = (try std.num.parse_u64(num_v.to_owned().trim())).ok() ?? 0
+                    let have = if s_now.len() > hpos + sep_len { s_now.len() - (hpos + sep_len) } else { 0 }
+                    if have >= expected {
+                        break
+                    }
+                } else {
+                    break
+                }
+            }
+        }
+    }
+    bytes_to_str_lossy(buf.view_of())
+}
+
+pub fn send_tcp_bytes(ip_str: str, port: u16, header_line: str, payload: [u8]) -> bool needs { std.sys.Net } {
+    let ip = (try parse_ipv4(ip_str)).ok()
+    let .Some(addr_ip) = ip else { return false }
+    let addr = std.sys.SocketAddr.V4 { ip: addr_ip, port: port }
+    let timeout = std.os.Timespec { sec: 5, nsec: 0 }
+    let fd = std.sys.Net.connect(addr, .Some(timeout)) catch {
+        std.sys.IoError { .. } => return false,
+    }
+    let ok = try {
+        std.sys.Net.send(fd, header_line)?
+        let offset: u64 = 0
+        let total = payload.len()
+        while offset < total {
+            let remaining = total - offset
+            let chunk_len = if remaining < 65536 { remaining } else { 65536 }
+            std.sys.Net.send(fd, payload[offset..(offset + chunk_len)])?
+            offset += chunk_len
+        }
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    std.sys.Net.close_quiet(move fd)
+    ok
+}
+
+pub fn send_tcp_line(ip_str: str, port: u16, line: str) -> bool needs { std.sys.Net } {
+    let ip = (try parse_ipv4(ip_str)).ok()
+    let .Some(addr_ip) = ip else { return false }
+    let addr = std.sys.SocketAddr.V4 { ip: addr_ip, port: port }
+    let timeout = std.os.Timespec { sec: 2, nsec: 0 }
+    let fd = std.sys.Net.connect(addr, .Some(timeout)) catch {
+        std.sys.IoError { .. } => return false,
+    }
+    let ok = try {
+        std.sys.Net.send(fd, line)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    std.sys.Net.close_quiet(move fd)
+    ok
+}
+
+pub fn send_hello_udp(udp_fd: std.os.Fd, st: AppState, target_ip: std.sys.Ipv4Addr, port: u16) needs { std.sys.Clock, std.sys.Net } {
+    let pkt = HelloPacket {
+        id: st.identity.id.clone(),
+        name: st.identity.name.clone(),
+        tcp_port: st.tcp_port,
+        ts: now_ms(),
+    }
+    let raw = encode_hello(pkt)
+    let dst = std.sys.SocketAddr.V4 { ip: target_ip, port: port }
+    let _ = try std.sys.Net.send_to(udp_fd, dst, raw)
+}
+
+priv fn send_chat_to_target(mut st: AppState, to_id: str, text: str) -> ChatMessage needs { std.sys.Clock, std.sys.Fs, std.sys.Net } {
+    let ts = now_ms()
+    let msg_id = st.next_msg_id(ts)
+    let msg = ChatMessage {
+        seq: 0,
+        id: move msg_id,
+        from_id: st.identity.id.clone(),
+        from_name: st.identity.name.clone(),
+        to_id: to_id.clone(),
+        kind: "text",
+        text: text.clone(),
+        file_name: "",
+        stored_name: "",
+        file_size: 0,
+        mime: "",
+        ts: ts,
+        outgoing: true,
+        acked: false,
+    }
+    let wire = encode_msg_wire(msg)
+    let sent_any: bool = false
+    if to_id == "all" {
+        for p in st.peers {
+            if p.manual || (ts - p.last_seen_ms <= PEER_TIMEOUT_MS) {
+                if send_tcp_line(p.ip, p.tcp_port, wire) {
+                    sent_any = true
+                }
+            }
+        }
+    } else {
+        if find_peer_by_id(st.peers.view_of(), to_id) is .Some(p) {
+            if send_tcp_line(p.ip, p.tcp_port, wire) {
+                sent_any = true
+            }
+        }
+    }
+    let saved = ChatMessage {
+        seq: 0,
+        id: msg.id.clone(),
+        from_id: msg.from_id.clone(),
+        from_name: msg.from_name.clone(),
+        to_id: msg.to_id.clone(),
+        kind: "text",
+        text: msg.text.clone(),
+        file_name: "",
+        stored_name: "",
+        file_size: 0,
+        mime: "",
+        ts: msg.ts,
+        outgoing: true,
+        acked: sent_any,
+    }
+    let seq = st.add_message(move saved)
+    save_history(st.data_dir, st.messages.view_of())
+    ChatMessage {
+        seq: seq,
+        id: msg.id,
+        from_id: msg.from_id,
+        from_name: msg.from_name,
+        to_id: msg.to_id,
+        kind: "text",
+        text: msg.text,
+        file_name: "",
+        stored_name: "",
+        file_size: 0,
+        mime: "",
+        ts: msg.ts,
+        outgoing: true,
+        acked: sent_any,
+    }
+}
+
+priv fn send_file_to_target(
+    mut st: AppState,
+    to_id: str,
+    src_path: str,
+    override_kind: str,
+) -> ChatMessage needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { LanError } {
+    let raw_bytes = std.sys.Fs.read(src_path) catch {
+        std.sys.IoError { .. } => fail make_err("could not read file: $src_path"),
+    }
+    if raw_bytes.len() > MAX_FILE_BYTES {
+        fail make_err("file exceeds 200 MB limit")
+    }
+    let base_name = std.path.file_name(src_path) ?? "file"
+    let safe_name = sanitize_file_name(base_name)
+    let (mime, guess_kind) = mime_and_kind_for_file(safe_name)
+    let kind = if override_kind.is_empty() { guess_kind } else { override_kind.clone() }
+    let ts = now_ms()
+    let msg_id = st.next_msg_id(ts)
+    let stored_name = "${msg_id}_${safe_name}"
+    let fdir = files_dir(st.data_dir)
+    let _ = try std.sys.Fs.make_dir_all(fdir)
+    let dst_path = std.path.join(fdir, stored_name)
+    std.sys.Fs.write(dst_path, raw_bytes.clone()) catch {
+        std.sys.IoError { .. } => fail make_err("could not store local copy of file"),
+    }
+    let hdr = FileHeader {
+        id: msg_id.clone(),
+        from_id: st.identity.id.clone(),
+        from_name: st.identity.name.clone(),
+        to_id: to_id.clone(),
+        kind: kind.clone(),
+        file_name: safe_name.clone(),
+        file_size: raw_bytes.len(),
+        mime: mime.clone(),
+        ts: ts,
+    }
+    let hdr_line = encode_file_header(hdr)
+    let sent_any: bool = false
+    if to_id == "all" {
+        for p in st.peers {
+            if p.manual || (ts - p.last_seen_ms <= PEER_TIMEOUT_MS) {
+                if send_tcp_bytes(p.ip, p.tcp_port, hdr_line, raw_bytes.view_of()) {
+                    sent_any = true
+                }
+            }
+        }
+    } else {
+        if find_peer_by_id(st.peers.view_of(), to_id) is .Some(p) {
+            if send_tcp_bytes(p.ip, p.tcp_port, hdr_line, raw_bytes.view_of()) {
+                sent_any = true
+            }
+        }
+    }
+    let saved = ChatMessage {
+        seq: 0,
+        id: msg_id.clone(),
+        from_id: st.identity.id.clone(),
+        from_name: st.identity.name.clone(),
+        to_id: to_id.clone(),
+        kind: kind.clone(),
+        text: "",
+        file_name: safe_name.clone(),
+        stored_name: stored_name.clone(),
+        file_size: raw_bytes.len(),
+        mime: mime.clone(),
+        ts: ts,
+        outgoing: true,
+        acked: sent_any,
+    }
+    let seq = st.add_message(move saved)
+    save_history(st.data_dir, st.messages.view_of())
+    ChatMessage {
+        seq: seq,
+        id: move msg_id,
+        from_id: st.identity.id.clone(),
+        from_name: st.identity.name.clone(),
+        to_id: to_id.clone(),
+        kind: move kind,
+        text: "",
+        file_name: move safe_name,
+        stored_name: move stored_name,
+        file_size: raw_bytes.len(),
+        mime: move mime,
+        ts: ts,
+        outgoing: true,
+        acked: sent_any,
+    }
+}
+
+priv fn http_raw_bytes(status: str, content_type: str, data: [u8], disp: str) -> Vec<u8> {
+    let extra = if disp.is_empty() { "" } else { "Content-Disposition: $disp\r\n" }
+    let hdr = "HTTP/1.1 $status\r\nContent-Type: $content_type\r\nContent-Length: ${data.len()}\r\n${extra}Connection: close\r\nCache-Control: no-store\r\n\r\n"
+    let out = std.bytes.Bytes.with_capacity(hdr.len() + data.len())
+    out.push_str(hdr)
+    out.push_bytes(data)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn send_all_bytes(fd: std.os.Fd, data: [u8]) needs { std.sys.Net } {
+    let offset: u64 = 0
+    let total = data.len()
+    while offset < total {
+        let rem = total - offset
+        let chunk = if rem < 65536 { rem } else { 65536 }
+        let res = try std.sys.Net.send(fd, data[offset..(offset + chunk)])
+        if res is .Err(_) {
+            break
+        }
+        offset += chunk
+    }
+}
+
+priv fn pick_local_ip(peer_ip: str) -> str needs { std.sys.Net } {
+    if peer_ip == "127.0.0.1" {
+        return "127.0.0.1"
+    }
+    let addrs = (try std.sys.Net.local_addrs()).ok()
+    if addrs is .Some(list) {
+        for ip in list {
+            let s = ipv4_to_str(ip)
+            if s != "127.0.0.1" && s != "0.0.0.0" {
+                return s
+            }
+        }
+    }
+    "127.0.0.1"
+}
+
+priv fn is_recorded_voice_note(kind: str, file_name: str) -> bool {
+    kind == "audio" && file_name.starts_with("voice-") && file_name.ends_with(".wav")
+}
+
+priv fn auto_save_incoming_file(sender_name: str, file_name: str, data: Vec<u8>) needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.is_empty() || home.contains("/data/user/") {
+        return
+    }
+    let safe_sender = sanitize_file_name(if sender_name.trim().is_empty() { "unknown-device" } else { sender_name })
+    let safe_name = sanitize_file_name(file_name)
+    let dir = std.path.join(std.path.join(home, "Downloads/lanmsg"), safe_sender)
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    let dst = std.path.join(dir, safe_name)
+    let target = if (try std.sys.Fs.exists(dst)).ok() == .Some(true) {
+        let idx: u64 = 1
+        loop {
+            let cand = std.path.join(dir, "${idx}_$safe_name")
+            if (try std.sys.Fs.exists(cand)).ok() != .Some(true) || idx >= 999 {
+                break cand
+            }
+            idx += 1
+        }
+    } else {
+        dst
+    }
+    let _ = try std.sys.Fs.write(target, data)
+}
+
+priv fn handle_peer_conn(mut st: AppState, move fd: std.os.Fd) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process } {
+    // Read header line byte-by-byte / chunked so any following binary file payload stays intact.
+    let buf = std.bytes.Bytes.new()
+    let nl_pos: Option<u64> = .None
+    let tries: u64 = 0
+    while nl_pos.is_none() && buf.len() < MAX_MSG_BYTES && tries < 50 {
+        let got = std.sys.Net.recv(fd, mut buf) catch {
+            std.sys.IoError { kind, .. } => {
+                if kind == .WouldBlock {
+                    tries += 1
+                    std.sys.Clock.sleep(std.time.millis(10))
+                    continue
+                }
+                break
+            },
+        }
+        if got == 0 {
+            break
+        }
+        let s_now = bytes_to_str_lossy(buf.view_of())
+        nl_pos = (try s_now.find("\n")).ok()
+    }
+    let .Some(end_line) = nl_pos else {
+        std.sys.Net.close_quiet(move fd)
+        return
+    }
+    let raw_all = buf.view_of()
+    let hdr_bytes: Vec<u8> = []
+    for i in 0u64..end_line {
+        hdr_bytes.push(raw_all[i])
+    }
+    let header_line = bytes_to_str_lossy(hdr_bytes.view_of()).trim()
+    let pkt = (try decode_wire_packet(header_line)).ok()
+    let .Some(p) = pkt else {
+        std.sys.Net.close_quiet(move fd)
+        return
+    }
+    match p {
+        .File { hdr } => {
+            if hdr.from_id == st.identity.id || hdr.file_size > MAX_FILE_BYTES {
+                std.sys.Net.close_quiet(move fd)
+                return
+            }
+            let body = std.bytes.Bytes.with_capacity(if hdr.file_size < 1024 * 1024 { hdr.file_size } else { 1024 * 1024 })
+            for i in (end_line + 1)..raw_all.len() {
+                if body.len() < hdr.file_size {
+                    body.push_byte(raw_all[i])
+                }
+            }
+            let idle: u64 = 0
+            while body.len() < hdr.file_size && idle < 200 {
+                let got = std.sys.Net.recv(fd, mut body) catch {
+                    std.sys.IoError { kind, .. } => {
+                        if kind == .WouldBlock {
+                            idle += 1
+                            std.sys.Clock.sleep(std.time.millis(10))
+                            continue
+                        }
+                        break
+                    },
+                }
+                if got == 0 {
+                    break
+                }
+                idle = 0
+            }
+            std.sys.Net.close_quiet(move fd)
+            let safe_name = sanitize_file_name(hdr.file_name)
+            let stored_name = "${hdr.id}_${safe_name}"
+            let fdir = files_dir(st.data_dir)
+            let _ = try std.sys.Fs.make_dir_all(fdir)
+            let dst_path = std.path.join(fdir, stored_name)
+            let body_vec = std.bytes.Bytes.into_vec(move body)
+            if !is_recorded_voice_note(hdr.kind, safe_name) {
+                auto_save_incoming_file(hdr.from_name, safe_name, body_vec.clone())
+            }
+            let _ = try std.sys.Fs.write(dst_path, body_vec)
+            let fid = hdr.from_id.clone()
+            let fname = hdr.from_name.clone()
+            let mid = hdr.id.clone()
+            let label = if hdr.kind == "image" {
+                "Sent an image: $safe_name"
+            } else if hdr.kind == "video" {
+                "Sent a video: $safe_name"
+            } else if hdr.kind == "audio" {
+                "Sent a voice message"
+            } else {
+                "Sent a file: $safe_name"
+            }
+            if !st.has_message_id(mid) {
+                let _ = st.add_message(ChatMessage {
+                    seq: 0,
+                    id: mid.clone(),
+                    from_id: fid.clone(),
+                    from_name: fname.clone(),
+                    to_id: hdr.to_id.clone(),
+                    kind: hdr.kind.clone(),
+                    text: "",
+                    file_name: move safe_name,
+                    stored_name: move stored_name,
+                    file_size: hdr.file_size,
+                    mime: hdr.mime.clone(),
+                    ts: hdr.ts,
+                    outgoing: false,
+                    acked: false,
+                })
+                save_history(st.data_dir, st.messages.view_of())
+                if st.notify_enabled {
+                    notify_desktop(fname, label)
+                }
+            }
+            if find_peer_by_id(st.peers.view_of(), fid) is .Some(peer) {
+                let ack = encode_ack(AckPacket { msg_id: move mid, from_id: st.identity.id.clone() })
+                let _ = send_tcp_line(peer.ip, peer.tcp_port, ack)
+            }
+            return
+        },
+        _ => (),
+    }
+    std.sys.Net.close_quiet(move fd)
+    match p {
+            .Hello { pkt: h } => {
+                // Hello packets normally come via UDP; ignore if missing IP.
+                let _ = h.id
+            },
+            .File { hdr: _ } => (),
+            .Ack { pkt: a } => {
+                st.mark_acked(a.msg_id)
+                save_history(st.data_dir, st.messages.view_of())
+            },
+            .Call { sig } => {
+                if sig.from_id == st.identity.id {
+                    return
+                }
+                if sig.kind == "call_offer" {
+                    if st.call.phase == "idle" {
+                        let peer_ip: str = sig.from_ip.clone()
+                        let peer_tcp: u16 = sig.from_tcp_port
+                        if find_peer_by_id(st.peers.view_of(), sig.from_id) is .Some(p) {
+                            peer_ip = p.ip
+                            peer_tcp = p.tcp_port
+                        }
+                        if !peer_ip.is_empty() && peer_tcp > 0 {
+                            st.upsert_peer(sig.from_id, sig.from_name, peer_ip, peer_tcp, now_ms(), false)
+                        }
+                        st.call = CallState {
+                            phase: "ringing",
+                            call_id: sig.call_id.clone(),
+                            peer_id: sig.from_id.clone(),
+                            peer_name: if sig.from_name.is_empty() { sig.from_id.clone() } else { sig.from_name.clone() },
+                            peer_ip: move peer_ip,
+                            peer_tcp_port: peer_tcp,
+                            peer_audio_port: sig.audio_port,
+                            tx_seq: 0,
+                            rx_packets: 0,
+                            tx_packets: 0,
+                        }
+                        if st.notify_enabled {
+                            notify_desktop(st.call.peer_name, "Incoming voice call — open lanmsg UI or run `lanmsg answer`")
+                        }
+                    }
+                } else if sig.kind == "call_accept" {
+                    if st.call.phase == "outgoing" && st.call.call_id == sig.call_id {
+                        st.call.phase = "active"
+                        if sig.audio_port > 0 {
+                            st.call.peer_audio_port = sig.audio_port
+                        }
+                    }
+                } else if sig.kind == "call_reject" || sig.kind == "call_end" {
+                    if st.call.call_id == sig.call_id {
+                        st.call = idle_call_state()
+                    }
+                }
+            },
+            .Msg { msg } => {
+                if msg.from_id == st.identity.id {
+                    return
+                }
+                if st.has_message_id(msg.id) {
+                    return
+                }
+                let mid = msg.id.clone()
+                let fid = msg.from_id.clone()
+                let fname = msg.from_name.clone()
+                let text = msg.text.clone()
+                let _ = st.add_message(move msg)
+                save_history(st.data_dir, st.messages.view_of())
+                if st.notify_enabled {
+                    notify_desktop(fname, text)
+                }
+                // Best-effort TCP ACK back to sender if known.
+                if find_peer_by_id(st.peers.view_of(), fid) is .Some(peer) {
+                    let ack = encode_ack(AckPacket { msg_id: move mid, from_id: st.identity.id.clone() })
+                    let _ = send_tcp_line(peer.ip, peer.tcp_port, ack)
+                }
+            },
+        }
+}
+
+priv fn handle_http_conn(
+    mut st: AppState,
+    move fd: std.os.Fd,
+    stop_flag: bool,
+    vn_active_in: bool,
+    vn_target_in: str,
+    vn_started_in: i64,
+    mut vnote_pcm: std.bytes.Bytes,
+) -> (bool, bool, str, i64) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process } {
+    let should_stop: bool = stop_flag
+    let vnote_active: bool = vn_active_in
+    let vnote_target: str = vn_target_in.clone()
+    let vnote_started_ms: i64 = vn_started_in
+    let raw = read_socket_all(fd, MAX_MSG_BYTES)
+    let req_res = try parse_http_request(raw)
+    let .Ok(req) = req_res else {
+        let resp = http_json("400 Bad Request", "{\"error\":\"bad request\"}")
+        let _ = try std.sys.Net.send(fd, resp)
+        std.sys.Net.close_quiet(move fd)
+        return (should_stop, vnote_active, vnote_target, vnote_started_ms)
+    }
+    let resp: str = ""
+    if req.method == "GET" && req.path.starts_with("/api/files/") {
+        let name_v: view str = req.path[11..req.path.len()]
+        let fname = url_decode(name_v.to_owned())
+        if fname.is_empty() || fname.contains("/") || fname.contains("..") {
+            let bad = http_json("400 Bad Request", "{\"error\":\"invalid filename\"}")
+            let _ = try std.sys.Net.send(fd, bad)
+            std.sys.Net.close_quiet(move fd)
+            return (should_stop, vnote_active, vnote_target, vnote_started_ms)
+        }
+        let full = std.path.join(files_dir(st.data_dir), fname)
+        let bytes_res = try std.sys.Fs.read(full)
+        match bytes_res {
+            .Ok(data) => {
+                let (mime, _) = mime_and_kind_for_file(fname)
+                let dl = query_param(req.query, "download") ?? ""
+                let disp = if dl == "1" { "attachment; filename=\"$fname\"" } else { "inline" }
+                let pkt = http_raw_bytes("200 OK", mime, data.view_of(), disp)
+                send_all_bytes(fd, pkt.view_of())
+            },
+            .Err(_) => {
+                let nf = http_json("404 Not Found", "{\"error\":\"file not found\"}")
+                let _ = try std.sys.Net.send(fd, nf)
+            },
+        }
+        std.sys.Net.close_quiet(move fd)
+        return (should_stop, vnote_active, vnote_target, vnote_started_ms)
+    } else if req.method == "GET" && (req.path == "/" || req.path == "/index.html") {
+        resp = http_response("200 OK", "text/html; charset=utf-8", web_ui_html())
+    } else if req.method == "GET" && req.path == "/api/status" {
+        let now = now_ms()
+        let id = json_escape(st.identity.id)
+        let name = json_escape(st.identity.name)
+        let on = online_peer_count(st.peers.view_of(), now)
+        let body = "{\"ok\":true,\"id\":\"$id\",\"name\":\"$name\",\"version\":\"$VERSION\",\"tcp_port\":${st.tcp_port},\"http_port\":${st.http_port},\"mcast_port\":${st.mcast_port},\"online_peers\":$on,\"messages\":${st.messages.len()},\"encrypted\":false}"
+        resp = http_json("200 OK", body)
+    } else if req.method == "GET" && req.path == "/api/peers" {
+        let now = now_ms()
+        let items: Vec<str> = []
+        for p in st.peers {
+            items.push(encode_peer_json(p, now))
+        }
+        let body = "{\"peers\":[${std.text.join(items, ",")}]}"
+        resp = http_json("200 OK", body)
+    } else if req.method == "GET" && req.path == "/api/messages" {
+        let since_raw = query_param(req.query, "since") ?? "0"
+        let since = (try std.num.parse_u64(since_raw)).ok() ?? 0
+        let peer_filter = query_param(req.query, "peer") ?? ""
+        let items: Vec<str> = []
+        for m in st.messages {
+            if m.seq < since {
+                continue
+            }
+            if !peer_filter.is_empty() {
+                let keep = if peer_filter == "all" {
+                    m.to_id == "all"
+                } else {
+                    m.to_id != "all" && (m.to_id == peer_filter || m.from_id == peer_filter)
+                }
+                if !keep {
+                    continue
+                }
+            }
+            items.push(encode_msg_record(m))
+        }
+        let body = "{\"messages\":[${std.text.join(items, ",")}]}"
+        resp = http_json("200 OK", body)
+    } else if req.method == "POST" && req.path == "/api/send" {
+        let parsed = (try std.json.Value.parse(req.body)).ok()
+        if parsed is .Some(val) {
+            let to_raw = json_str_field(val, "to")
+            let to_id = if to_raw.is_empty() { "all" } else { to_raw }
+            let text = json_str_field(val, "text")
+            if text.trim().is_empty() {
+                resp = http_json("400 Bad Request", "{\"error\":\"empty text\"}")
+            } else {
+                let saved = send_chat_to_target(mut st, to_id, text)
+                resp = http_json("200 OK", "{\"ok\":true,\"message\":${encode_msg_record(saved)}}")
+            }
+        } else {
+            resp = http_json("400 Bad Request", "{\"error\":\"invalid JSON\"}")
+        }
+    } else if req.method == "POST" && req.path == "/api/peer" {
+        let parsed = (try std.json.Value.parse(req.body)).ok()
+        if parsed is .Some(val) {
+            let host = json_str_field(val, "host")
+            let port_i = json_u16_field(val, "port")
+            let port: u16 = if port_i == 0 { DEFAULT_TCP_PORT } else { port_i }
+            let pname = json_str_field(val, "name")
+            if host.is_empty() {
+                resp = http_json("400 Bad Request", "{\"error\":\"missing host\"}")
+            } else {
+                let pid = "manual-$host-$port"
+                st.upsert_peer(pid, pname, host, port, now_ms(), true)
+                resp = http_json("200 OK", "{\"ok\":true}")
+            }
+        } else {
+            resp = http_json("400 Bad Request", "{\"error\":\"invalid JSON\"}")
+        }
+    } else if req.method == "POST" && req.path == "/api/name" {
+        let parsed = (try std.json.Value.parse(req.body)).ok()
+        if parsed is .Some(val) {
+            let nm = json_str_field(val, "name").trim()
+            if !nm.is_empty() {
+                st.identity.name = nm
+                save_identity(st.data_dir, st.identity)
+                resp = http_json("200 OK", "{\"ok\":true}")
+            } else {
+                resp = http_json("400 Bad Request", "{\"error\":\"empty name\"}")
+            }
+        } else {
+            resp = http_json("400 Bad Request", "{\"error\":\"invalid JSON\"}")
+        }
+    } else if req.method == "GET" && req.path == "/api/call/status" {
+        resp = http_json("200 OK", encode_call_json(st.call, st.audio_port))
+    } else if req.method == "POST" && req.path == "/api/call/start" {
+        let parsed = (try std.json.Value.parse(req.body)).ok()
+        let peer_id = if parsed is .Some(v) { json_str_field(v, "to") } else { "" }
+        if st.call.phase != "idle" {
+            resp = http_json("409 Conflict", "{\"error\":\"already in a call\"}")
+        } else if find_peer_by_id(st.peers.view_of(), peer_id) is .Some(peer) {
+            let ts = now_ms()
+            let cid = "call-${st.identity.id}-$ts"
+            let sig = CallSignal {
+                kind: "call_offer",
+                call_id: cid.clone(),
+                from_id: st.identity.id.clone(),
+                from_name: st.identity.name.clone(),
+                from_ip: pick_local_ip(peer.ip),
+                from_tcp_port: st.tcp_port,
+                audio_port: st.audio_port,
+                ts: ts,
+            }
+            let sent = send_tcp_line(peer.ip, peer.tcp_port, encode_call_signal(sig))
+            if sent {
+                st.call = CallState {
+                    phase: "outgoing",
+                    call_id: move cid,
+                    peer_id: peer.id.clone(),
+                    peer_name: peer.name.clone(),
+                    peer_ip: peer.ip.clone(),
+                    peer_tcp_port: peer.tcp_port,
+                    peer_audio_port: 0,
+                    tx_seq: 0,
+                    rx_packets: 0,
+                    tx_packets: 0,
+                }
+                resp = http_json("200 OK", encode_call_json(st.call, st.audio_port))
+            } else {
+                resp = http_json("502 Bad Gateway", "{\"error\":\"could not reach peer\"}")
+            }
+        } else {
+            resp = http_json("404 Not Found", "{\"error\":\"peer not found\"}")
+        }
+    } else if req.method == "POST" && req.path == "/api/call/accept" {
+        if st.call.phase != "ringing" {
+            resp = http_json("409 Conflict", "{\"error\":\"no incoming call\"}")
+        } else {
+            let sig = CallSignal {
+                kind: "call_accept",
+                call_id: st.call.call_id.clone(),
+                from_id: st.identity.id.clone(),
+                from_name: st.identity.name.clone(),
+                from_ip: pick_local_ip(st.call.peer_ip),
+                from_tcp_port: st.tcp_port,
+                audio_port: st.audio_port,
+                ts: now_ms(),
+            }
+            let _ = send_tcp_line(st.call.peer_ip, st.call.peer_tcp_port, encode_call_signal(sig))
+            st.call.phase = "active"
+            resp = http_json("200 OK", encode_call_json(st.call, st.audio_port))
+        }
+    } else if req.method == "POST" && (req.path == "/api/call/reject" || req.path == "/api/call/end") {
+        if st.call.phase != "idle" {
+            let kind = if req.path == "/api/call/reject" { "call_reject" } else { "call_end" }
+            let sig = CallSignal {
+                kind: kind,
+                call_id: st.call.call_id.clone(),
+                from_id: st.identity.id.clone(),
+                from_name: st.identity.name.clone(),
+                from_ip: pick_local_ip(st.call.peer_ip),
+                from_tcp_port: st.tcp_port,
+                audio_port: 0,
+                ts: now_ms(),
+            }
+            let _ = send_tcp_line(st.call.peer_ip, st.call.peer_tcp_port, encode_call_signal(sig))
+            st.call = idle_call_state()
+        }
+        resp = http_json("200 OK", encode_call_json(st.call, st.audio_port))
+    } else if req.method == "POST" && req.path == "/api/send-file" {
+        let parsed = (try std.json.Value.parse(req.body)).ok()
+        if parsed is .Some(val) {
+            let to_raw = json_str_field(val, "to")
+            let to_id = if to_raw.is_empty() { "all" } else { to_raw }
+            let src_path = json_str_field(val, "path")
+            let kind = json_str_field(val, "kind")
+            if src_path.trim().is_empty() {
+                resp = http_json("400 Bad Request", "{\"error\":\"missing path\"}")
+            } else {
+                let res = try send_file_to_target(mut st, to_id, src_path, kind)
+                match res {
+                    .Ok(saved) => {
+                        resp = http_json("200 OK", "{\"ok\":true,\"message\":${encode_msg_record(saved)}}")
+                    },
+                    .Err(e) => {
+                        resp = http_json("400 Bad Request", "{\"error\":\"${json_escape(e.message)}\"}")
+                    },
+                }
+            }
+        } else {
+            resp = http_json("400 Bad Request", "{\"error\":\"invalid JSON\"}")
+        }
+    } else if req.method == "POST" && req.path == "/api/voice/start" {
+        let parsed = (try std.json.Value.parse(req.body)).ok()
+        let to_raw = if parsed is .Some(v) { json_str_field(v, "to") } else { "all" }
+        vnote_target = if to_raw.is_empty() { "all" } else { to_raw }
+        vnote_pcm.clear()
+        vnote_active = true
+        vnote_started_ms = now_ms()
+        resp = http_json("200 OK", "{\"ok\":true,\"recording\":true}")
+    } else if req.method == "POST" && req.path == "/api/voice/stop" {
+        let parsed = (try std.json.Value.parse(req.body)).ok()
+        let cancel = if parsed is .Some(v) {
+            if v.get_view("cancel") is .Some(cv) { cv.as_bool() ?? false } else { false }
+        } else {
+            false
+        }
+        let was_active = vnote_active
+        vnote_active = false
+        if cancel || !was_active || vnote_pcm.is_empty() {
+            vnote_pcm.clear()
+            resp = http_json("200 OK", "{\"ok\":true,\"sent\":false}")
+        } else {
+            let ts = now_ms()
+            let fdir = files_dir(st.data_dir)
+            let _ = try std.sys.Fs.make_dir_all(fdir)
+            let wav_path = std.path.join(fdir, "voice-${ts}.wav")
+            let wav = encode_wav_s16le(vnote_pcm.view_of(), 16000)
+            vnote_pcm.clear()
+            let _ = try std.sys.Fs.write(wav_path, wav)
+            let sres = try send_file_to_target(mut st, vnote_target, wav_path, "audio")
+            match sres {
+                .Ok(saved) => {
+                    resp = http_json("200 OK", "{\"ok\":true,\"sent\":true,\"message\":${encode_msg_record(saved)}}")
+                },
+                .Err(e) => {
+                    resp = http_json("400 Bad Request", "{\"error\":\"${json_escape(e.message)}\"}")
+                },
+            }
+        }
+    } else if req.method == "GET" && req.path == "/api/voice/status" {
+        let rec_b = if vnote_active { "true" } else { "false" }
+        let elapsed = if vnote_active { now_ms() - vnote_started_ms } else { 0 }
+        resp = http_json("200 OK", "{\"recording\":$rec_b,\"elapsed_ms\":$elapsed,\"bytes\":${vnote_pcm.len()}}")
+    } else if req.method == "POST" && req.path == "/api/open-file" {
+        let parsed = (try std.json.Value.parse(req.body)).ok()
+        let name = if parsed is .Some(v) { json_str_field(v, "name") } else { "" }
+        let open_target = if name.is_empty() {
+            files_dir(st.data_dir)
+        } else if name.contains("/") || name.contains("..") {
+            files_dir(st.data_dir)
+        } else {
+            std.path.join(files_dir(st.data_dir), name)
+        }
+        let _ = try std.sys.Fs.make_dir_all(files_dir(st.data_dir))
+        let cmd = std.sys.Command {
+            program: "xdg-open",
+            args: [move open_target],
+            cwd: "",
+            stdout: .Null,
+            stderr: .Null,
+            timeout_ns: 5_000_000_000,
+        }
+        let _ = try std.sys.run_bytes(cmd, 1024)
+        resp = http_json("200 OK", "{\"ok\":true}")
+    } else if req.method == "POST" && req.path == "/api/stop" {
+        should_stop = true
+        resp = http_json("200 OK", "{\"ok\":true}")
+    } else {
+        resp = http_json("404 Not Found", "{\"error\":\"not found\"}")
+    }
+    let _ = try std.sys.Net.send(fd, resp)
+    std.sys.Net.close_quiet(move fd)
+    (should_stop, vnote_active, vnote_target, vnote_started_ms)
+}
+
+pub fn run_daemon(cfg: DaemonConfig) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio } {
+    let _ = try std.sys.Fs.make_dir_all(cfg.data_dir)
+    let stop_file = std.path.join(cfg.data_dir, "stop")
+    let _ = try std.sys.Fs.remove(stop_file)
+
+    let ident = load_or_create_identity(cfg.data_dir, cfg.name)
+    let (hist, next_seq) = load_history(cfg.data_dir)
+    let st = AppState {
+        identity: move ident,
+        data_dir: cfg.data_dir.clone(),
+        tcp_port: cfg.tcp_port,
+        http_port: cfg.http_port,
+        mcast_port: cfg.mcast_port,
+        audio_port: cfg.audio_port,
+        peers: [],
+        messages: move hist,
+        call: idle_call_state(),
+        next_seq: next_seq,
+        msg_counter: 0,
+        notify_enabled: cfg.notify,
+    }
+    for raw_peer in cfg.initial_peers {
+        if (try parse_host_port(raw_peer, DEFAULT_TCP_PORT)).ok() is .Some((host, port)) {
+            st.upsert_peer("manual-$host-$port", "", host, port, now_ms(), true)
+        }
+    }
+
+    let listen_opts = std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 64 }
+    let tcp_addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.UNSPECIFIED, port: cfg.tcp_port }
+    let tcp_fd = std.sys.Net.listen(tcp_addr, listen_opts) catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("lanmsg: failed to listen TCP on :${cfg.tcp_port} ($path)")
+            return 1
+        },
+    }
+    let _ = try std.sys.Net.set_nonblocking(tcp_fd, true)
+
+    let http_ip = (try parse_ipv4(cfg.http_bind)).ok() ?? ipv4_from_octets(127, 0, 0, 1)
+    let http_addr = std.sys.SocketAddr.V4 { ip: http_ip, port: cfg.http_port }
+    let http_fd = std.sys.Net.listen(http_addr, listen_opts) catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Net.close_quiet(move tcp_fd)
+            std.sys.Stdio.eprintln("lanmsg: failed to listen HTTP on ${cfg.http_bind}:${cfg.http_port} ($path)")
+            return 1
+        },
+    }
+    let _ = try std.sys.Net.set_nonblocking(http_fd, true)
+
+    // Optional UDP multicast discovery socket.
+    let mcast_group = std.sys.Ipv4Addr { addr: MCAST_GROUP_U32 }
+    let udp_opt: Option<std.os.Fd> = if cfg.mcast_port > 0 {
+        let uaddr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.UNSPECIFIED, port: cfg.mcast_port }
+        let res = try std.sys.bind_udp(uaddr)
+        match res {
+            .Ok(ufd) => {
+                let _ = try std.sys.Net.join_multicast_v4(ufd, mcast_group, std.sys.Ipv4Addr.UNSPECIFIED)
+                let _ = try std.sys.Net.set_nonblocking(ufd, true)
+                .Some(move ufd)
+            },
+            .Err(_) => .None,
+        }
+    } else {
+        .None
+    }
+
+    let pid_path = std.path.join(cfg.data_dir, "status.json")
+    let _ = try std.sys.write_text(
+        pid_path,
+        "{\"id\":\"${json_escape(st.identity.id)}\",\"name\":\"${json_escape(st.identity.name)}\",\"tcp_port\":${cfg.tcp_port},\"http_port\":${cfg.http_port}}\n",
+    )
+
+    // Optional UDP voice media socket (16 kHz mono PCM16, "LVO1" framing).
+    let voice_opt: Option<std.os.Fd> = if cfg.bind_audio_udp && cfg.audio_port > 0 {
+        let vaddr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.UNSPECIFIED, port: cfg.audio_port }
+        let vres = try std.sys.bind_udp(vaddr)
+        match vres {
+            .Ok(vfd) => {
+                let _ = try std.sys.Net.set_nonblocking(vfd, true)
+                .Some(move vfd)
+            },
+            .Err(_) => .None,
+        }
+    } else {
+        .None
+    }
+
+    let _ = try std.sys.Stdio.write_out(
+        "lanmsg daemon running: ${st.identity.name} (${st.identity.id})\n  TCP peer port: ${cfg.tcp_port}\n  Voice UDP:     ${cfg.audio_port}\n  Web UI / API:  http://${cfg.http_bind}:${cfg.http_port}/\n  Security:      plain Wi-Fi LAN (no encryption)\n",
+    )
+
+    let last_beacon: u64 = 0
+    let should_stop: bool = false
+    let udp_buf = std.bytes.Bytes.with_capacity(4096)
+    let voice_rx_buf = std.bytes.Bytes.with_capacity(2048)
+    let voice_tx_buf = std.bytes.Bytes.with_capacity(2048)
+    let rec_child: Option<std.sys.IoChild> = .None
+    let play_child: Option<std.sys.IoChild> = .None
+    let vnote_child: Option<std.sys.IoChild> = .None
+    let vnote_active: bool = false
+    let vnote_target: str = "all"
+    let vnote_started_ms: i64 = 0
+    let vnote_pcm = std.bytes.Bytes.new()
+
+    while !should_stop {
+        let now_mono = std.sys.Clock.now()
+        if last_beacon == 0 || now_mono - last_beacon >= BEACON_INTERVAL_NS {
+            last_beacon = now_mono
+            if udp_opt is .Some(ufd) {
+                send_hello_udp(ufd, st, mcast_group, cfg.mcast_port)
+            }
+            st.prune_expired_peers(now_ms())
+        }
+
+        // Drain UDP discovery datagrams.
+        if udp_opt is .Some(ufd) {
+            loop {
+                udp_buf.clear()
+                let di_res = std.sys.Net.recv_from(ufd, mut udp_buf, 2048) catch {
+                    std.sys.IoError { .. } => break,
+                }
+                let text = bytes_to_str_lossy(udp_buf.view_of())
+                if (try decode_wire_packet(text)).ok() is .Some(pkt) {
+                    if pkt is .Hello { pkt: h } {
+                        if di_res.addr is .V4 { ip, .. } {
+                            let ip_s = ipv4_to_str(ip)
+                            st.upsert_peer(h.id, h.name, ip_s, h.tcp_port, now_ms(), false)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Drain incoming TCP peer connections.
+        loop {
+            let conn = std.sys.Net.accept_nonblocking(tcp_fd) catch {
+                std.sys.IoError { .. } => break,
+            }
+            handle_peer_conn(mut st, move conn)
+        }
+
+        // Drain incoming HTTP API / Web UI connections.
+        loop {
+            let hconn = std.sys.Net.accept_nonblocking(http_fd) catch {
+                std.sys.IoError { .. } => break,
+            }
+            let (st_stop, vn_act, vn_tgt, vn_ms) = handle_http_conn(
+                mut st,
+                move hconn,
+                should_stop,
+                vnote_active,
+                vnote_target,
+                vnote_started_ms,
+                mut vnote_pcm,
+            )
+            should_stop = st_stop
+            vnote_active = vn_act
+            vnote_target = vn_tgt
+            vnote_started_ms = vn_ms
+            if should_stop {
+                break
+            }
+        }
+
+        // Manage voice-note recording child.
+        if vnote_active && vnote_child.is_none() {
+            let old_vn = std.mem.replace(mut vnote_child, spawn_audio_capture())
+            match move old_vn {
+                .Some(c) => std.sys.IoChild.abort(move c),
+                .None => (),
+            }
+        }
+        if !vnote_active && vnote_child.is_some() {
+            let old_vn = std.mem.replace(mut vnote_child, .None)
+            match move old_vn {
+                .Some(c) => std.sys.IoChild.abort(move c),
+                .None => (),
+            }
+        }
+        if vnote_active {
+            let taken_vn = std.mem.replace(mut vnote_child, .None)
+            match move taken_vn {
+                .Some(vc) => {
+                    if vnote_pcm.len() < 16000 * 2 * 180 {
+                        let _ = try vc.read_stdout_within(mut vnote_pcm, 2_000_000)
+                    }
+                    let drop_old = std.mem.replace(mut vnote_child, .Some(move vc))
+                    match move drop_old {
+                        .Some(c) => std.sys.IoChild.abort(move c),
+                        .None => (),
+                    }
+                },
+                .None => (),
+            }
+        }
+
+        // Manage voice call audio children when call phase transitions.
+        let want_audio = cfg.bind_audio_udp && st.call.phase == "active" && st.call.peer_audio_port > 0
+        if want_audio && rec_child.is_none() {
+            let old_r = std.mem.replace(mut rec_child, spawn_audio_capture())
+            match move old_r {
+                .Some(c) => std.sys.IoChild.abort(move c),
+                .None => (),
+            }
+        }
+        if want_audio && play_child.is_none() {
+            let old_p = std.mem.replace(mut play_child, spawn_audio_playback())
+            match move old_p {
+                .Some(c) => std.sys.IoChild.abort(move c),
+                .None => (),
+            }
+        }
+        if !want_audio && rec_child.is_some() {
+            let old_r = std.mem.replace(mut rec_child, .None)
+            match move old_r {
+                .Some(c) => std.sys.IoChild.abort(move c),
+                .None => (),
+            }
+        }
+        if !want_audio && play_child.is_some() {
+            let old_p = std.mem.replace(mut play_child, .None)
+            match move old_p {
+                .Some(c) => std.sys.IoChild.abort(move c),
+                .None => (),
+            }
+        }
+
+        // Relay outgoing mic PCM -> UDP "LVO1" datagrams.
+        if want_audio {
+            if voice_opt is .Some(vfd) {
+                match move rec_child {
+                    .Some(rc) => {
+                        voice_tx_buf.clear()
+                        let got = (try rc.read_stdout_within(mut voice_tx_buf, 1_000_000)).ok() ?? 0
+                        if got > 0 {
+                            if (try parse_ipv4(st.call.peer_ip)).ok() is .Some(pip) {
+                                let pkt = encode_voice_packet(st.call.tx_seq, voice_tx_buf.view_of())
+                                st.call.tx_seq = wrap_inc_u32(st.call.tx_seq)
+                                let dst = std.sys.SocketAddr.V4 { ip: pip, port: st.call.peer_audio_port }
+                                let _ = try std.sys.Net.send_to(vfd, dst, pkt.view_of())
+                                st.call.tx_packets += 1
+                            }
+                        }
+                        rec_child = .Some(move rc)
+                    },
+                    .None => {
+                        rec_child = .None
+                    },
+                }
+                // Relay incoming UDP "LVO1" datagrams -> speaker playback.
+                match move play_child {
+                    .Some(pc) => {
+                        loop {
+                            voice_rx_buf.clear()
+                            let di = std.sys.Net.recv_from(vfd, mut voice_rx_buf, 1500) catch {
+                                std.sys.IoError { .. } => break,
+                            }
+                            let _ = di.len
+                            if decode_voice_pcm(voice_rx_buf.view_of()) is .Some((_, pcm)) {
+                                st.call.rx_packets += 1
+                                let _ = try pc.write_all(pcm.view_of())
+                            }
+                        }
+                        play_child = .Some(move pc)
+                    },
+                    .None => {
+                        play_child = .None
+                    },
+                }
+            }
+        }
+
+        if (try std.sys.Fs.exists(stop_file)).ok() == .Some(true) {
+            let _ = try std.sys.Fs.remove(stop_file)
+            break
+        }
+
+        let sleep_ms: i64 = if want_audio { 5 } else { 25 }
+        std.sys.Clock.sleep(std.time.millis(sleep_ms))
+    }
+
+    match move vnote_child {
+        .Some(c) => std.sys.IoChild.abort(move c),
+        .None => (),
+    }
+    match move rec_child {
+        .Some(c) => std.sys.IoChild.abort(move c),
+        .None => (),
+    }
+    match move play_child {
+        .Some(c) => std.sys.IoChild.abort(move c),
+        .None => (),
+    }
+    match move voice_opt {
+        .Some(vfd) => std.sys.Net.close_quiet(move vfd),
+        .None => (),
+    }
+
+    save_history(st.data_dir, st.messages.view_of())
+    let _ = try std.sys.Fs.remove(pid_path)
+    match move udp_opt {
+        .Some(ufd) => std.sys.Net.close_quiet(move ufd),
+        .None => (),
+    }
+    std.sys.Net.close_quiet(move tcp_fd)
+    std.sys.Net.close_quiet(move http_fd)
+    0
+}

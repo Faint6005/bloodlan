@@ -1,0 +1,41 @@
+namespace lanmsg
+
+// C-ABI entrypoints for Android JNI (build via android/build-blood-android.sh
+// once ANDROID_NDK_HOME is installed). Keep in sync with LanmsgService.kt.
+//
+// Plain LAN messaging only (no encryption).
+
+@export("lanmsg_native_start")
+pub fn lanmsg_native_start(
+    data_dir: [u8],
+    name: [u8],
+    tcp_port: u16,
+    http_port: u16,
+    mcast_port: u16,
+) -> i32 {
+    let dd = bytes_to_str_lossy(data_dir)
+    let nm = bytes_to_str_lossy(name)
+    let name_opt: Option<str> = if nm.is_empty() { .None } else { .Some(nm) }
+    let rc = provide { std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Net.Live, std.sys.SystemProcess, std.sys.SystemStdio } {
+        run_daemon(DaemonConfig {
+            data_dir: move dd,
+            name: move name_opt,
+            tcp_port: tcp_port,
+            http_port: http_port,
+            mcast_port: mcast_port,
+            http_bind: "127.0.0.1",
+            notify: false,
+            initial_peers: [],
+        })
+    }
+    rc.to_i32()
+}
+
+@export("lanmsg_native_stop")
+pub fn lanmsg_native_stop(data_dir: [u8]) {
+    let dd = bytes_to_str_lossy(data_dir)
+    let stop_file = std.path.join(dd, "stop")
+    provide { std.sys.SystemFs } {
+        let _ = try std.sys.write_text(stop_file, "stop\n")
+    }
+}
