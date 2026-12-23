@@ -4,10 +4,6 @@ Plain-LAN Wi-Fi peer-to-peer messenger and voice caller written in [Blood](https
 
 Runs in the background on Linux with a pure Blood GTK3 app (`bloodlan-gui`) and on Android with a Foreground Service, native Kotlin Material 3 UI, and the same Blood core cross-compiled to `arm64-v8a`.
 
-https://github.com/Faint6005/bloodlan/raw/main/media/bloodlan-promo.mp4
-
-[Watch or download the promo video (1080p 60fps)](https://github.com/Faint6005/bloodlan/releases/download/v0.5.0/bloodlan-promo.mp4)
-
 > **Security notice:** Messages, files, and voice calls travel unencrypted over your local Wi-Fi (no TLS / no E2EE). Blood's `std.crypto` and `pkg/tls` are unaudited pre-alpha, so this project intentionally does not claim encryption. Use only on a trusted LAN.
 
 ## Features
