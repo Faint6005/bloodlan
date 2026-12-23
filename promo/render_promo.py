@@ -311,8 +311,8 @@ def render_frame(idx):
         if t > 4.6:
             mp = ease_out_back(seg(t, 4.6, 5.0))
             my = cy0 + 215 + lerp(28, 0, ease_out_cubic(seg(t, 4.6, 4.95)))
-            draw_rounded_card(d, cx0 + 420, my, cx0 + cw - 40, my + 78, 22, VIOLET, None, 0, chat_a * clamp01(mp))
-            d.text((cx0 + 450, my + 23), "Yep. Heading over with the files.", font=F_MSG, fill=(TEXT_HI[0], TEXT_HI[1], TEXT_HI[2], int(255*chat_a)))
+            draw_rounded_card(d, cx0 + 340, my, cx0 + cw - 40, my + 78, 22, VIOLET, None, 0, chat_a * clamp01(mp))
+            d.text((cx0 + 370, my + 23), "Yep. Heading over with the files.", font=F_MSG, fill=(TEXT_HI[0], TEXT_HI[1], TEXT_HI[2], int(255*chat_a)))
             # Receipt switches grey -> bright cyan at 5.55 s
             seen_now = t >= 5.55
             rc = SEEN_CYAN if seen_now else TEXT_MID
@@ -350,28 +350,28 @@ def render_frame(idx):
         d.text((bx0 + 48, by0 + 57), "Did you push the latest build?", font=F_SMALL, fill=(TEXT_HI[0], TEXT_HI[1], TEXT_HI[2], int(220*a*rp)))
         d.text((bx0 + 26, by0 + 120), "Just dropped v0.5.0 on LAN.", font=F_CARD_T, fill=(TEXT_HI[0], TEXT_HI[1], TEXT_HI[2], int(255*a*rp)))
 
-        # Floating reaction bar (6 clean colored icon circles)
-        if 7.6 <= t < 9.5:
-            bar_p = ease_out_back(seg(t, 7.6, 7.95)) * (1 - seg(t, 9.15, 9.5))
+        # Floating reaction bar (fades out cleanly before grouped pill locks in)
+        if 7.6 <= t < 8.48:
+            bar_p = ease_out_back(seg(t, 7.6, 7.90)) * (1 - seg(t, 8.20, 8.48))
             bar_w, bar_h = 460, 74
-            rx0, ry0 = lx + 140, by0 + 220
+            rx0, ry0 = lx + 140, by0 + 258
             draw_rounded_card(d, rx0, ry0, rx0 + bar_w, ry0 + bar_h, 37, SURF, OUTLINE, 2, a * clamp01(bar_p))
             colors = [CRIMSON_HI, (255, 196, 61), (112, 193, 255), LAVENDER, (255, 143, 171), ONLINE]
             for i, col in enumerate(colors):
                 cx_i = rx0 + 48 + i * 72
                 cy_i = ry0 + bar_h // 2
-                sc_i = 1.28 if (i == 0 and t > 8.15) else 1.0
+                sc_i = 1.28 if (i == 0 and t > 8.05) else 1.0
                 if i == 0:
-                    if t > 8.15:
-                        d.ellipse([cx_i - 28, cy_i - 28, cx_i + 28, cy_i + 28], fill=(61, 46, 98, int(255*a)))
+                    if t > 8.05:
+                        d.ellipse([cx_i - 28, cy_i - 28, cx_i + 28, cy_i + 28], fill=(61, 46, 98, int(255*a*clamp01(bar_p))))
                     draw_heart(d, cx_i, cy_i, 18 * sc_i, (col[0], col[1], col[2], int(255*a*clamp01(bar_p))))
                 else:
                     d.ellipse([cx_i - 16, cy_i - 16, cx_i + 16, cy_i + 16], fill=(col[0], col[1], col[2], int(220*a*clamp01(bar_p))))
                     d.ellipse([cx_i - 6, cy_i - 6, cx_i + 6, cy_i + 6], fill=(SURF_LOW[0], SURF_LOW[1], SURF_LOW[2], int(220*a*clamp01(bar_p))))
 
         # Final grouped reaction pill below bubble
-        if t >= 8.2:
-            pp = ease_out_back(seg(t, 8.2, 8.55))
+        if t >= 8.38:
+            pp = ease_out_back(seg(t, 8.38, 8.70))
             pw, ph = int(112 * lerp(0.6, 1.0, pp)), 48
             px0, py0 = bx0 + 18, by0 + 196
             draw_rounded_card(d, px0, py0, px0 + pw, py0 + ph, 24, (61, 46, 98), (137, 88, 242), 2, a * clamp01(pp))
@@ -634,7 +634,7 @@ def main():
         mp4_path,
     ], stdin=subprocess.PIPE)
 
-    sample_indices = {int(s * FPS) for s in (0.4, 1.5, 3.2, 4.8, 5.7, 7.8, 8.4, 10.0, 12.8, 14.2, 17.5, 22.0)}
+    sample_indices = {int(s * FPS) for s in (0.4, 1.5, 3.2, 4.8, 5.7, 7.95, 8.75, 10.0, 12.8, 14.2, 17.5, 22.0)}
     thumbs = []
     with ProcessPoolExecutor(max_workers=os.cpu_count() or 2) as ex:
         batch = 48
